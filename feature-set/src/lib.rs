@@ -77,6 +77,7 @@ pub struct FeatureSnapshot {
     pub remove_runtime_float_ops: bool,
     pub replace_ata_with_p_ata: bool,
     pub increase_tx_v1_account_lock_limit_96: bool,
+    pub increase_tx_v1_size_limit: bool,
     pub invoke_signed_v2: bool,
     pub raise_block_limit_200ms_60m: bool,
     pub raise_block_limit_200ms_70m: bool,
@@ -185,6 +186,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             increase_tx_v1_account_lock_limit_96: is_active(
                 &increase_tx_v1_account_lock_limit_96::ID,
             ),
+            increase_tx_v1_size_limit: is_active(&increase_tx_v1_size_limit::ID),
             invoke_signed_v2: is_active(&invoke_signed_v2::ID),
             raise_block_limit_200ms_60m: is_active(&raise_block_limit_200ms_60m::ID),
             raise_block_limit_200ms_70m: is_active(&raise_block_limit_200ms_70m::ID),
@@ -1651,6 +1653,10 @@ pub mod increase_tx_v1_account_lock_limit_96 {
     solana_pubkey::declare_id!("28mfE1G1NQXsPZCEFSUe2YdX35v3ZVSKvqZBKQfq7HFp");
 }
 
+pub mod increase_tx_v1_size_limit {
+    solana_pubkey::declare_id!("8KTXNkRZFexjDHadwxurDbhuchNWptwkzPxVTgVDCMy9");
+}
+
 pub mod invoke_signed_v2 {
     solana_pubkey::declare_id!("GzNCNwQRTZdmHuhgfQ7PYFYX57Sd6Y2is1f5JeDDJTeZ");
 }
@@ -2800,6 +2806,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
         (
             increase_tx_v1_account_lock_limit_96::id(),
             "SIMD-0596: Increase transaction v1 account lock limit to 96",
+        ),
+        (
+            increase_tx_v1_size_limit::id(),
+            "SIMD-0742: Increase transaction v1 size limit to 8192 bytes",
         ),
         (
             invoke_signed_v2::id(),

@@ -1,11 +1,18 @@
 #[cfg(feature = "dev-context-only-utils")]
 use {
+    agave_transaction_view::transaction_version::TransactionVersion,
     rand::Rng,
     solana_account::{AccountSharedData, state_traits::StateMutWincode as _},
     solana_bls_signatures::{
         keypair::Keypair as BLSKeypair, pubkey::PubkeyCompressed as BLSPubkeyCompressed,
     },
+    solana_hash::Hash,
+    solana_instruction::Instruction,
+    solana_keypair::Keypair,
+    solana_message::{Message, VersionedMessage, v0, v1},
     solana_pubkey::Pubkey,
+    solana_signer::Signer,
+    solana_transaction::versioned::VersionedTransaction,
     solana_vote::vote_account::{VoteAccount, VoteAccounts},
     solana_vote_interface::{
         authorized_voters::AuthorizedVoters,
@@ -123,4 +130,60 @@ where
             .or_insert(*stake);
     }
     staked_nodes
+}
+
+/// Install a no-op builtin that accepts arbitrary instruction data for wire-size tests.
+#[cfg(feature = "dev-context-only-utils")]
+pub fn add_transaction_padding_program(bank: &mut crate::bank::Bank, program_id: Pubkey) {
+    use solana_program_runtime::{
+        declare_process_instruction, solana_sbpf::program::BuiltinFunctionDefinition,
+    };
+    declare_process_instruction!(PaddingProgram, 1, |_invoke_context| { Ok(()) });
+    bank.add_mockup_builtin(program_id, PaddingProgram::register);
+}
+
+/// Signs a transaction with one padded instruction and the requested wire size.
+/// The instruction data length must fit in a two-byte short-u16 for legacy and v0.
+#[cfg(feature = "dev-context-only-utils")]
+pub fn signed_transaction_with_size(
+    version: TransactionVersion,
+    size: usize,
+    payer: &Keypair,
+    program_id: Pubkey,
+    blockhash: Hash,
+) -> VersionedTransaction {
+    let make_transaction = |data_len| {
+        let instruction = Instruction {
+            program_id,
+            accounts: vec![],
+            data: vec![0; data_len],
+        };
+        let payer_key = payer.pubkey();
+        let message =
+            match version {
+                TransactionVersion::Legacy => VersionedMessage::Legacy(
+                    Message::new_with_blockhash(&[instruction], Some(&payer_key), &blockhash),
+                ),
+                TransactionVersion::V0 => VersionedMessage::V0(
+                    v0::Message::try_compile(&payer_key, &[instruction], &[], blockhash).unwrap(),
+                ),
+                TransactionVersion::V1 => VersionedMessage::V1(
+                    v1::Message::try_compile_with_config(
+                        &payer_key,
+                        &[instruction],
+                        blockhash,
+                        v1::TransactionConfig::empty()
+                            .with_compute_unit_limit(1000)
+                            .with_loaded_accounts_data_size_limit(64 * 1024),
+                    )
+                    .unwrap(),
+                ),
+            };
+        VersionedTransaction::try_new(message, &[payer]).unwrap()
+    };
+    // Start with a two-byte instruction data length prefix in the legacy/v0 formats.
+    let overhead = wincode::serialized_size(&make_transaction(128)).unwrap() as usize - 128;
+    let tx = make_transaction(size - overhead);
+    assert_eq!(wincode::serialized_size(&tx).unwrap(), size as u64);
+    tx
 }

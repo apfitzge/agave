@@ -19,6 +19,8 @@ use {
 const MAX_LEGACY_AND_V0_TRANSACTION_SIZE: usize = 1232;
 /// Maximum serialized transaction size for v1 transactions, in bytes.
 pub const MAX_V1_TRANSACTION_SIZE: usize = 4096;
+/// Maximum serialized transaction size for v1 transactions once SIMD-0742 is active, in bytes.
+pub const MAX_V1_TRANSACTION_SIZE_SIMD_0742: usize = 8192;
 const MAX_V1_SIGNATURES: usize = 12;
 const MAX_V1_ACCOUNTS: usize = 128;
 
@@ -123,7 +125,7 @@ fn validate_transaction_size(
         TransactionVersion::Legacy(_) | TransactionVersion::Number(0) => {
             MAX_LEGACY_AND_V0_TRANSACTION_SIZE
         }
-        TransactionVersion::Number(1) => MAX_V1_TRANSACTION_SIZE,
+        TransactionVersion::Number(1) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
         TransactionVersion::Number(_) => return Err(TransactionError::SanitizeFailure),
     };
     if serialized_size > max_transaction_size as u64 {
@@ -418,8 +420,8 @@ mod tests {
         assert_eq!(validate_transaction_count_limits(&tx).is_ok(), valid);
     }
 
-    #[test_case(1, 10, MAX_V1_TRANSACTION_SIZE as u64, true; "within_limits")]
-    #[test_case(1, 10, MAX_V1_TRANSACTION_SIZE as u64 + 1, false; "too_large")]
+    #[test_case(1, 10, MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u64, true; "within_limits")]
+    #[test_case(1, 10, MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u64 + 1, false; "too_large")]
     #[test_case(13, 64, 0, false; "too_many_signatures")]
     #[test_case(1, 129, 0, false; "too_many_accounts")]
     fn test_validate_transaction_limits(
@@ -476,7 +478,7 @@ mod tests {
             TransactionVersion::V1,
         ] {
             let max_size = if matches!(version, TransactionVersion::V1) {
-                MAX_V1_TRANSACTION_SIZE
+                MAX_V1_TRANSACTION_SIZE_SIMD_0742
             } else {
                 MAX_LEGACY_AND_V0_TRANSACTION_SIZE
             };

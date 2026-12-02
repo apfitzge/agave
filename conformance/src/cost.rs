@@ -10,7 +10,8 @@ use {
     solana_message::VersionedMessage,
     solana_packet::PACKET_DATA_SIZE,
     solana_runtime_transaction::{
-        runtime_transaction::RuntimeTransaction, transaction_limits::MAX_V1_TRANSACTION_SIZE,
+        runtime_transaction::RuntimeTransaction,
+        transaction_limits::MAX_V1_TRANSACTION_SIZE_SIMD_0742,
     },
     solana_signature::Signature,
     solana_svm::conformance::{
@@ -49,7 +50,7 @@ fn runtime_transaction_from_proto(
     };
 
     let max_size = match versioned_tx.message {
-        VersionedMessage::V1(_) => MAX_V1_TRANSACTION_SIZE,
+        VersionedMessage::V1(_) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
         _ => PACKET_DATA_SIZE,
     } as u64;
     let serialized_size =

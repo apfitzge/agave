@@ -585,7 +585,9 @@ mod tests {
         solana_perf::packet::{BytesPacket, Meta, PacketBatch},
         solana_poh::poh_recorder::SharedLeaderState,
         solana_pubkey::Pubkey,
-        solana_runtime::{bank::Bank, bank_forks::BankForks},
+        solana_runtime::{
+            bank::Bank, bank_forks::BankForks, test_utils::signed_transaction_with_size,
+        },
         solana_sdk_ids::{ed25519_program, secp256k1_program, secp256r1_program, system_program},
         solana_signer::Signer,
         solana_slot_hashes::get_entries,
@@ -593,6 +595,7 @@ mod tests {
         solana_system_transaction::transfer,
         solana_transaction::{Transaction, versioned::VersionedTransaction},
         std::{
+            assert_matches,
             collections::HashSet,
             num::NonZeroUsize,
             sync::{Arc, RwLock},
@@ -709,6 +712,51 @@ mod tests {
                     PacketHandlingError::Sanitization
                 ))
             ));
+        }
+    }
+
+    #[test_case(false, 4096, true; "inactive at limit")]
+    #[test_case(false, 4097, false; "inactive over limit")]
+    #[test_case(true, 8192, true; "active at limit")]
+    #[test_case(true, 8193, false; "active over limit")]
+    fn test_precheck_applies_v1_size_limit(active: bool, size: usize, accepted: bool) {
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_slow_genesis_config(u64::MAX);
+        let mut bank = Bank::new_for_tests(&genesis_config);
+        let feature = agave_feature_set::increase_tx_v1_size_limit::id();
+        if active {
+            bank.activate_feature(&feature);
+        } else {
+            bank.deactivate_feature(&feature);
+        }
+        let (bank, _bank_forks) = bank.wrap_with_bank_forks_for_tests();
+        let tx = signed_transaction_with_size(
+            TransactionVersion::V1,
+            size,
+            &mint_keypair,
+            Pubkey::new_unique(),
+            bank.last_blockhash(),
+        );
+        let bytes = Bytes::from(wincode::serialize(&tx).unwrap());
+
+        let result =
+            precheck_transaction(bytes, &bank, &bank, &HashSet::new()).map(|_prechecked| ());
+
+        if accepted {
+            assert_matches!(result, Ok(()));
+        } else {
+            // Over 8,192 bytes, the runtime transaction constructor rejects the transaction
+            // before the bank checks its size.
+            assert_matches!(
+                result,
+                Err(
+                    IngressCheckError::Transaction(TransactionError::SanitizeFailure)
+                        | IngressCheckError::PacketHandling(PacketHandlingError::Sanitization)
+                )
+            );
         }
     }
 

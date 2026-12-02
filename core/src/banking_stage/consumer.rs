@@ -742,6 +742,94 @@ mod tests {
         account
     }
 
+    #[test_case(false; "inactive")]
+    #[test_case(true; "active")]
+    fn test_record_buffered_transaction_uses_execution_bank_size_limit(active: bool) {
+        use {
+            crate::banking_stage::transaction_scheduler::receive_and_buffer::precheck_transaction,
+            agave_transaction_view::transaction_version::TransactionVersion,
+            solana_runtime::test_utils::{
+                add_transaction_padding_program, signed_transaction_with_size,
+            },
+            solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE_SIMD_0742,
+            std::collections::HashSet,
+        };
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_slow_genesis_config(1_000_000);
+        let feature = agave_feature_set::increase_tx_v1_size_limit::id();
+        let program_id = Pubkey::new_unique();
+        let new_bank = |active| {
+            let mut bank = Bank::new_for_tests(&genesis_config);
+            if active {
+                bank.activate_feature(&feature);
+            } else {
+                bank.deactivate_feature(&feature);
+            }
+            add_transaction_padding_program(&mut bank, program_id);
+            bank.wrap_with_bank_forks_for_tests()
+        };
+        // Admit the transaction under a bank with the feature active, as if buffered before a
+        // bank change.
+        let (admission_bank, _admission_forks) = new_bank(true);
+        let (execution_bank, _execution_forks) = new_bank(active);
+        let tx = signed_transaction_with_size(
+            TransactionVersion::V1,
+            MAX_V1_TRANSACTION_SIZE_SIMD_0742,
+            &mint_keypair,
+            program_id,
+            admission_bank.last_blockhash(),
+        );
+        let bytes = bytes::Bytes::from(wincode::serialize(&tx).unwrap());
+        let mut state =
+            precheck_transaction(bytes, &admission_bank, &admission_bank, &HashSet::default())
+                .unwrap()
+                .state;
+        let (transaction, max_age) = state.take_transaction_for_scheduling();
+        let (sender, mut receiver) = record_channels(false);
+        receiver.restart(execution_bank.bank_id());
+        let consumer = Consumer::new(
+            Committer::new(None, None),
+            TransactionRecorder::new(sender),
+            None,
+        );
+
+        let output = consumer.process_and_record_aged_transactions(
+            &execution_bank,
+            slice::from_ref(&transaction),
+            slice::from_ref(&max_age),
+            &ExecutionFlags {
+                simulate: false,
+                drop_on_failure: false,
+                all_or_nothing: false,
+            },
+        );
+
+        let results = output
+            .execute_and_commit_transactions_output
+            .commit_transactions_result
+            .unwrap();
+        receiver.shutdown();
+        if active {
+            assert_matches!(
+                results.as_slice(),
+                [CommitTransactionDetails::Committed { result: Ok(()), .. }]
+            );
+            let record = receiver.drain().next().unwrap();
+            assert_eq!(record.transactions.as_slice(), slice::from_ref(&tx));
+        } else {
+            assert_matches!(
+                results.as_slice(),
+                [CommitTransactionDetails::NotCommitted(
+                    TransactionError::SanitizeFailure
+                )]
+            );
+            assert!(receiver.drain().next().is_none());
+        }
+    }
+
     #[test]
     fn test_bank_process_and_record_transactions() {
         let TestFrame {

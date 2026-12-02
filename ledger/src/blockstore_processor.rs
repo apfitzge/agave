@@ -2657,6 +2657,54 @@ pub mod tests {
         assert_eq!(bank.tick_height(), 1);
     }
 
+    #[test_case(false, 4096, true; "inactive at limit")]
+    #[test_case(false, 4097, false; "inactive over limit")]
+    #[test_case(true, 8192, true; "active at limit")]
+    #[test_case(true, 8193, false; "active over limit")]
+    fn test_replay_v1_transaction_size_limit(active: bool, size: usize, accepted: bool) {
+        use agave_transaction_view::transaction_version::TransactionVersion;
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(1_000_000);
+        let mut bank = Bank::new_for_tests(&genesis_config);
+        let feature = agave_feature_set::increase_tx_v1_size_limit::id();
+        if active {
+            bank.activate_feature(&feature);
+        } else {
+            bank.deactivate_feature(&feature);
+        }
+        let program_id = Pubkey::new_unique();
+        solana_runtime::test_utils::add_transaction_padding_program(&mut bank, program_id);
+        let (bank, _bank_forks) = bank.wrap_with_bank_forks_for_tests();
+        let pool = DefaultSchedulerPool::new_for_verification(None, None, None, None);
+        let tx = solana_runtime::test_utils::signed_transaction_with_size(
+            TransactionVersion::V1,
+            size,
+            &mint_keypair,
+            program_id,
+            bank.last_blockhash(),
+        );
+        let signature = tx.signatures[0];
+        let entry = entry::next_versioned_entry(&bank.last_blockhash(), 1, vec![tx]);
+
+        let result = process_entries_with_pool_for_tests(&pool, &bank, vec![entry]);
+
+        if accepted {
+            assert_matches!(result, Ok(()));
+            assert_matches!(bank.get_signature_status(&signature), Some(Ok(())));
+        } else {
+            assert_matches!(
+                result,
+                Err(BlockstoreProcessorError::InvalidTransaction(
+                    TransactionError::SanitizeFailure
+                ))
+            );
+            assert_matches!(bank.get_signature_status(&signature), None);
+        }
+    }
+
     #[test]
     fn test_process_entries_tick() {
         let GenesisConfigInfo { genesis_config, .. } = create_genesis_config(1000);
