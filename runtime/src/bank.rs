@@ -153,7 +153,9 @@ use {
     solana_rent::Rent,
     solana_runtime_transaction::{
         runtime_transaction::RuntimeTransaction,
-        transaction_limits::{TransactionAccountLockLimits, validate_account_locks},
+        transaction_limits::{
+            MAX_V1_TRANSACTION_SIZE, TransactionAccountLockLimits, validate_account_locks,
+        },
         transaction_meta::TransactionConfiguration,
         transaction_with_meta::TransactionWithMeta,
     },
@@ -5549,7 +5551,7 @@ impl Bank {
         D: AsRef<[u8]>,
     {
         let max_transaction_size = match tx.version() {
-            TransactionVersion::V1 => solana_message::v1::MAX_TRANSACTION_SIZE,
+            TransactionVersion::V1 => MAX_V1_TRANSACTION_SIZE,
             _ => PACKET_DATA_SIZE,
         };
 
