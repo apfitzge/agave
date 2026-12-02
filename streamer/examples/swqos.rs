@@ -15,7 +15,7 @@ use {
     solana_keypair::Keypair,
     solana_net_utils::sockets::{SocketConfiguration, bind_to_with_config},
     solana_pubkey::Pubkey,
-    solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE,
+    solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE_SIMD_0742,
     solana_streamer::{
         nonblocking::{quic::SpawnNonBlockingServerResult, swqos::SwQosConfig},
         quic::QuicStreamerConfig,
@@ -123,8 +123,8 @@ async fn main() -> anyhow::Result<()> {
         sender,
         staked_nodes,
         QuicStreamerConfig {
-            stream_receive_window_size: MAX_V1_TRANSACTION_SIZE as u32,
-            max_stream_data_bytes: MAX_V1_TRANSACTION_SIZE as u32,
+            stream_receive_window_size: MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u32,
+            max_stream_data_bytes: MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u32,
             ..QuicStreamerConfig::default()
         },
         SwQosConfig {

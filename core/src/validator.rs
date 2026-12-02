@@ -133,7 +133,7 @@ use {
         snapshot_utils,
         transaction_execution::TransactionStatusSender,
     },
-    solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE,
+    solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE_SIMD_0742,
     solana_send_transaction_service::send_transaction_service::Config as SendTransactionServiceConfig,
     solana_shred_version::compute_shred_version,
     solana_signer::Signer,
@@ -617,8 +617,8 @@ impl ValidatorTpuConfig {
         let tpu_quic_server_config = SwQosQuicStreamerConfig {
             quic_streamer_config: QuicStreamerConfig {
                 max_connections_per_ipaddr_per_min: 32,
-                stream_receive_window_size: MAX_V1_TRANSACTION_SIZE as u32,
-                max_stream_data_bytes: MAX_V1_TRANSACTION_SIZE as u32,
+                stream_receive_window_size: MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u32,
+                max_stream_data_bytes: MAX_V1_TRANSACTION_SIZE_SIMD_0742 as u32,
                 ..Default::default()
             },
             qos_config: SwQosConfig::default(),
