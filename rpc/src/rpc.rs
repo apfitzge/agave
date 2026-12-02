@@ -69,7 +69,8 @@ use {
         stake_utils,
     },
     solana_runtime_transaction::{
-        runtime_transaction::RuntimeTransaction, transaction_limits::MAX_V1_TRANSACTION_SIZE,
+        runtime_transaction::RuntimeTransaction,
+        transaction_limits::MAX_V1_TRANSACTION_SIZE_SIMD_0742,
     },
     solana_send_transaction_service::send_transaction_service::TransactionInfo,
     solana_signature::Signature,
@@ -3850,9 +3851,8 @@ fn rpc_perf_sample_from_perf_sample(slot: u64, sample: PerfSample) -> RpcPerfSam
 
 // Base58 encoding is deprecated, not increased for v1 transactions
 const MAX_BASE58_SIZE: usize = 1683; // Golden, bump if PACKET_DATA_SIZE changes
-// Cap base64 based on the largest supported transaction version,
-// which is v1 (4096 bytes).
-const MAX_BASE64_SIZE: usize = 5464; // ceil(4096 / 3) * 4
+// Cap base64 based on the largest supported transaction version, which is v1.
+const MAX_BASE64_SIZE: usize = MAX_V1_TRANSACTION_SIZE_SIMD_0742.div_ceil(3) * 4;
 // Legacy/v0 transactions are still capped at PACKET_DATA_SIZE (1232 bytes).
 const MAX_BASE64_LEGACY_SIZE: usize = 1644; // ceil(1232 / 3) * 4
 
@@ -3886,7 +3886,7 @@ fn decode_wire(encoded: String, encoding: TransactionBinaryEncoding) -> Result<V
                 .get(..2)
                 .is_some_and(|p| p >= V1_BASE64_PREFIX_LOWER_BOUND)
             {
-                (MAX_BASE64_SIZE, MAX_V1_TRANSACTION_SIZE)
+                (MAX_BASE64_SIZE, MAX_V1_TRANSACTION_SIZE_SIMD_0742)
             } else {
                 (MAX_BASE64_LEGACY_SIZE, PACKET_DATA_SIZE)
             };
@@ -3929,6 +3929,13 @@ fn resolve_transaction_view<D: AsRef<[u8]>>(
     transaction: SanitizedTransactionView<D>,
     bank: &Bank,
 ) -> Result<RuntimeTransaction<ResolvedTransactionView<D>>> {
+    let size = transaction.data().len();
+    let max_size = bank.max_transaction_size(transaction.version());
+    if size > max_size {
+        return Err(Error::invalid_params(format!(
+            "decoded data too large: {size} bytes (max: {max_size} bytes)"
+        )));
+    }
     let loaded_addresses = bank
         .load_addresses_for_view(&transaction)
         .map(|(loaded_addresses, _deactivation_slot)| loaded_addresses)
@@ -9301,7 +9308,7 @@ pub mod tests {
         assert_eq!(tx58.len(), MAX_BASE58_SIZE);
 
         // Base64 is sized for the largest supported transaction version (v1).
-        let ff_tx64_input = vec![0xffu8; MAX_V1_TRANSACTION_SIZE];
+        let ff_tx64_input = vec![0xffu8; MAX_V1_TRANSACTION_SIZE_SIMD_0742];
         let tx64 = BASE64_STANDARD.encode(&ff_tx64_input);
         assert_eq!(tx64.len(), MAX_BASE64_SIZE);
     }
@@ -9325,7 +9332,7 @@ pub mod tests {
     #[test]
     fn test_decode_and_deserialize_too_large_encoded_base64_v1_payload_fails() {
         // +3 because +2 still fits in base64 encoded worst-case
-        let too_big = MAX_V1_TRANSACTION_SIZE + 3;
+        let too_big = MAX_V1_TRANSACTION_SIZE_SIMD_0742 + 3;
         let mut tx_ser = vec![0xffu8; too_big];
         tx_ser[0] = solana_message::v1::V1_PREFIX;
 
@@ -9335,7 +9342,7 @@ pub mod tests {
             decode_wire(tx64, TransactionBinaryEncoding::Base64).unwrap_err(),
             Error::invalid_params(format!(
                 "base64 encoded data too large: {tx64_len} bytes (max: encoded/raw \
-                 {MAX_BASE64_SIZE}/{MAX_V1_TRANSACTION_SIZE})"
+                 {MAX_BASE64_SIZE}/{MAX_V1_TRANSACTION_SIZE_SIMD_0742})"
             ))
         );
     }
@@ -9419,7 +9426,7 @@ pub mod tests {
     fn test_decode_and_deserialize_v1_sized_payload_passes_size_checks() {
         // V1-prefixed payload at the V1 max size. Random bytes will fail
         // wincode deserialization, but should pass the size gates.
-        let mut tx_ser = vec![0xffu8; MAX_V1_TRANSACTION_SIZE];
+        let mut tx_ser = vec![0xffu8; MAX_V1_TRANSACTION_SIZE_SIMD_0742];
         tx_ser[0] = solana_message::v1::V1_PREFIX;
 
         let tx64 = BASE64_STANDARD.encode(&tx_ser);
@@ -9440,7 +9447,7 @@ pub mod tests {
     #[test]
     fn test_decode_and_deserialize_v1_oversize_payload_fails() {
         // V1-prefixed payload one byte over the V1 max.
-        let too_big = MAX_V1_TRANSACTION_SIZE + 1;
+        let too_big = MAX_V1_TRANSACTION_SIZE_SIMD_0742 + 1;
         let mut tx_ser = vec![0xffu8; too_big];
         tx_ser[0] = solana_message::v1::V1_PREFIX;
 
@@ -9448,9 +9455,50 @@ pub mod tests {
         assert_eq!(
             decode_wire(tx64, TransactionBinaryEncoding::Base64).unwrap_err(),
             Error::invalid_params(format!(
-                "decoded data too large: {too_big} bytes (max: {MAX_V1_TRANSACTION_SIZE} bytes)"
+                "decoded data too large: {too_big} bytes (max: \
+                 {MAX_V1_TRANSACTION_SIZE_SIMD_0742} bytes)"
             ))
         );
+    }
+
+    #[test_case(false; "inactive")]
+    #[test_case(true; "active")]
+    fn test_resolve_transaction_view_applies_bank_v1_size_limit(active: bool) {
+        use solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE;
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(1_000_000);
+        let mut bank = Bank::new_for_tests(&genesis_config);
+        let feature = agave_feature_set::increase_tx_v1_size_limit::id();
+        if active {
+            bank.activate_feature(&feature);
+        } else {
+            bank.deactivate_feature(&feature);
+        }
+        let size = MAX_V1_TRANSACTION_SIZE + 1;
+        let transaction = solana_runtime::test_utils::signed_transaction_with_size(
+            agave_transaction_view::transaction_version::TransactionVersion::V1,
+            size,
+            &mint_keypair,
+            Pubkey::new_unique(),
+            bank.last_blockhash(),
+        );
+        let wire_transaction = wincode::serialize(&transaction).unwrap();
+        let view =
+            SanitizedTransactionView::try_new_sanitized(wire_transaction.as_slice()).unwrap();
+        let expected_error = if active {
+            None
+        } else {
+            Some(Error::invalid_params(format!(
+                "decoded data too large: {size} bytes (max: {MAX_V1_TRANSACTION_SIZE} bytes)"
+            )))
+        };
+
+        let error = resolve_transaction_view(view, &bank).err();
+
+        assert_eq!(error, expected_error);
     }
 
     #[test]
