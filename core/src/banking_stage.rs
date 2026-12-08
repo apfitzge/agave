@@ -846,7 +846,7 @@ mod tests {
         // BlockCreationLoop owns this handoff in production. Drain it synchronously here so the
         // test exercises the same Record -> Entry conversion without recreating PohService.
         record_receiver.shutdown();
-        let records: Vec<_> = RecordBuffer
+        let records: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
             .collect();
         assert_eq!(records.len(), 1);
@@ -957,7 +957,7 @@ mod tests {
         banking_stage.join().unwrap();
 
         record_receiver.shutdown();
-        let records: Vec<_> = RecordBuffer
+        let records: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
             .collect();
         assert_eq!(records.len(), 2);
@@ -1019,7 +1019,9 @@ mod tests {
         let summary = recorder.record_transactions(bank.bank_id(), txs.clone());
         assert!(summary.result.is_ok());
         let arrival = record_receiver.inner().try_recv().unwrap();
-        let record = RecordBuffer.receive(&record_receiver, arrival);
+        let record = RecordBuffer::default()
+            .receive(&record_receiver, arrival)
+            .unwrap();
         assert_eq!(record.transactions, txs.clone());
         assert!(record_receiver.inner().try_recv().is_err());
 

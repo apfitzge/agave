@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(bank.read_cost_tracker().unwrap().block_cost(), block_cost);
         record_receiver.shutdown();
         assert!(
-            RecordBuffer
+            RecordBuffer::default()
                 .drain_after_shutdown(&record_receiver)
                 .next()
                 .is_none()
@@ -809,7 +809,7 @@ mod tests {
         // When poh is near end of slot, it will be shutdown.
         record_receiver.shutdown();
 
-        let record = RecordBuffer
+        let record = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
             .next()
             .unwrap();

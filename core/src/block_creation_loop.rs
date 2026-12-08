@@ -299,7 +299,7 @@ fn start_loop(config: BlockCreationLoopConfig, reward_certs_requestor: CertsRequ
         blockstore,
         poh_recorder: poh_recorder.clone(),
         record_receiver,
-        record_buffer: RecordBuffer,
+        record_buffer: RecordBuffer::default(),
         leader_schedule_cache,
         bank_forks,
         sharable_banks,
@@ -807,7 +807,13 @@ fn record_and_complete_block(
             block_time_left
         };
 
-        select_biased! {
+        let select_timeout = if ctx.record_buffer.is_ready() {
+            Duration::ZERO
+        } else {
+            select_timeout
+        };
+
+        let received = select_biased! {
             recv(ctx.leader_window_info_receiver) -> msg => {
                 let info = msg.map_err(|_| PohRecorderError::ChannelDisconnected)?;
                 if process_parent_ready(
@@ -821,22 +827,33 @@ fn record_and_complete_block(
                 )? {
                     break true;
                 }
+                Ok(None)
             },
-            recv(ctx.record_receiver.inner()) -> msg => {
-                let arrival = msg.map_err(|_| PohRecorderError::ChannelDisconnected)?;
-                let record = ctx.record_buffer.receive(&ctx.record_receiver, arrival);
+            recv(ctx.record_receiver.inner()) -> msg => msg.map(Some),
+            default(select_timeout) => Ok(None),
+        };
 
-                if optimistic_parent.is_some() {
-                    accumulated_txs.extend(record.transactions.iter().cloned());
-                }
+        // Workers can publish out of reservation order. The buffer restores
+        // that order before entries are recorded in PoH.
+        let record = match received {
+            Ok(Some(arrival)) => ctx.record_buffer.receive(&ctx.record_receiver, arrival),
+            Ok(None) => ctx.record_buffer.take_ready(&ctx.record_receiver),
+            Err(_) => Some(
+                ctx.record_buffer
+                    .take_ready(&ctx.record_receiver)
+                    .ok_or(PohRecorderError::ChannelDisconnected)?,
+            ),
+        };
+        if let Some(record) = record {
+            if optimistic_parent.is_some() {
+                accumulated_txs.extend(record.transactions.iter().cloned());
+            }
 
-                ctx.poh_recorder.write().unwrap().record(
-                    record.bank_id,
-                    record.mixin,
-                    record.transactions,
-                )?;
-            },
-            default(select_timeout) => {},
+            ctx.poh_recorder.write().unwrap().record(
+                record.bank_id,
+                record.mixin,
+                record.transactions,
+            )?;
         }
     };
 
@@ -1465,6 +1482,7 @@ fn create_and_insert_leader_bank(
     }
 
     // Wakeup banking stage
+    ctx.record_buffer.reset();
     ctx.record_receiver.restart(bank_id);
 
     info!(
@@ -1614,7 +1632,7 @@ mod tests {
                 highest_finalized: Arc::new(RwLock::new(None)),
                 blockstore,
                 record_receiver,
-                record_buffer: RecordBuffer,
+                record_buffer: RecordBuffer::default(),
                 poh_recorder,
                 leader_schedule_cache,
                 sharable_banks: bank_forks.read().unwrap().sharable_banks(),
