@@ -159,6 +159,14 @@ pub const fn get_data_shred_bytes_per_batch_typical() -> u64 {
     (DATA_SHREDS_PER_FEC_BLOCK * capacity) as u64
 }
 
+/// Number of FEC sets emitted for one serialized component in the leader's
+/// 32:32 layout. Even an empty component produces one FEC set.
+pub fn num_fec_sets_for_data_size(data_size: u64) -> u64 {
+    data_size
+        .div_ceil(get_data_shred_bytes_per_batch_typical())
+        .max(1)
+}
+
 bitflags! {
     /// Flags carried by data shreds in [`DataShredHeader::flags`].
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]

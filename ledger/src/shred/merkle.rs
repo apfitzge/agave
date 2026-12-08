@@ -1187,7 +1187,7 @@ pub(crate) fn make_shreds_from_data(
     let proof_size = PROOF_ENTRIES_FOR_32_32_BATCH;
 
     let data_buffer_per_shred_size = ShredData::capacity(proof_size, false)?;
-    let data_buffer_total_size = DATA_SHREDS_PER_FEC_BLOCK * data_buffer_per_shred_size;
+    let data_buffer_total_size = shred::get_data_shred_bytes_per_batch_typical() as usize;
 
     // Common header for the data shreds.
     let mut common_header_data = ShredCommonHeader {
@@ -1234,7 +1234,7 @@ pub(crate) fn make_shreds_from_data(
     // flag on its last data shred, and the only place a batch may end is at the
     // end of the data.
     // We always make at least 1 FEC set.
-    let number_of_fec_sets = data.len().div_ceil(data_buffer_total_size).max(1);
+    let number_of_fec_sets = shred::num_fec_sets_for_data_size(data.len() as u64) as usize;
     let mut shreds = Vec::<Shred>::with_capacity(SHREDS_PER_FEC_BLOCK * number_of_fec_sets);
 
     while data.len() > data_buffer_total_size {
@@ -2576,6 +2576,37 @@ mod test {
             .rfind(|shred| shred.is_data())
             .expect("FEC set must contain data shreds");
         assert!(last_data_shred.last_in_slot());
+    }
+
+    #[test]
+    fn test_fec_set_count_matches_shred_output() {
+        let capacity = shred::get_data_shred_bytes_per_batch_typical();
+        let keypair = Keypair::new();
+        for (bytes, expected_sets) in [
+            (0, 1),
+            (capacity, 1),
+            (capacity + 1, 2),
+            (2 * capacity, 2),
+            (2 * capacity + 1, 3),
+            (64 * 1024, 3),
+        ] {
+            assert_eq!(shred::num_fec_sets_for_data_size(bytes), expected_sets);
+            let shreds = make_shreds_from_data(
+                &keypair,
+                Hash::default(),
+                &vec![0; bytes as usize],
+                1,
+                0,
+                0,
+                0,
+                false,
+                0,
+                0,
+                &mut ProcessShredsStats::default(),
+            )
+            .unwrap();
+            assert_eq!(shreds.len(), expected_sets as usize * SHREDS_PER_FEC_BLOCK);
+        }
     }
 
     #[test_matrix([true, false], [true, false])]
