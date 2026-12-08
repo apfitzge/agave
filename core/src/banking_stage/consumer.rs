@@ -596,7 +596,7 @@ mod tests {
         },
         solana_nonce::{self as nonce, state::DurableNonce},
         solana_nonce_account::verify_nonce_account,
-        solana_poh::record_channels::{RecordReceiver, record_channels},
+        solana_poh::record_channels::{RecordBuffer, RecordReceiver, record_channels},
         solana_pubkey::Pubkey,
         solana_runtime::{
             bank_forks::BankForks,
@@ -730,7 +730,12 @@ mod tests {
         assert_eq!(bank.get_balance(&recipient), 0);
         assert_eq!(bank.read_cost_tracker().unwrap().block_cost(), block_cost);
         record_receiver.shutdown();
-        assert!(record_receiver.drain().next().is_none());
+        assert!(
+            RecordBuffer
+                .drain_after_shutdown(&record_receiver)
+                .next()
+                .is_none()
+        );
     }
 
     fn store_nonce_account(
@@ -804,7 +809,10 @@ mod tests {
         // When poh is near end of slot, it will be shutdown.
         record_receiver.shutdown();
 
-        let record = record_receiver.drain().next().unwrap();
+        let record = RecordBuffer
+            .drain_after_shutdown(&record_receiver)
+            .next()
+            .unwrap();
         assert_eq!(record.bank_id, bank.bank_id());
         assert_eq!(record.transactions.len(), 1);
 

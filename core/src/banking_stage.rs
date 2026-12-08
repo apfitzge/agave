@@ -649,7 +649,7 @@ mod tests {
         },
         solana_poh::{
             poh_recorder::{PohRecorderError, WorkingBankMessage},
-            record_channels::{RecordReceiver, record_channels},
+            record_channels::{RecordBuffer, RecordReceiver, record_channels},
             transaction_recorder::RecordTransactionsSummary,
         },
         solana_pubkey::Pubkey,
@@ -846,7 +846,9 @@ mod tests {
         // BlockCreationLoop owns this handoff in production. Drain it synchronously here so the
         // test exercises the same Record -> Entry conversion without recreating PohService.
         record_receiver.shutdown();
-        let records: Vec<_> = record_receiver.drain_after_shutdown().collect();
+        let records: Vec<_> = RecordBuffer
+            .drain_after_shutdown(&record_receiver)
+            .collect();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].transactions.len(), 1);
         for record in records {
@@ -955,7 +957,9 @@ mod tests {
         banking_stage.join().unwrap();
 
         record_receiver.shutdown();
-        let records: Vec<_> = record_receiver.drain_after_shutdown().collect();
+        let records: Vec<_> = RecordBuffer
+            .drain_after_shutdown(&record_receiver)
+            .collect();
         assert_eq!(records.len(), 2);
         assert!(records.iter().all(|record| record.transactions.len() == 1));
         for record in records {
@@ -1014,11 +1018,10 @@ mod tests {
 
         let summary = recorder.record_transactions(bank.bank_id(), txs.clone());
         assert!(summary.result.is_ok());
-        assert_eq!(
-            record_receiver.try_recv().unwrap().transactions,
-            txs.clone()
-        );
-        assert!(record_receiver.try_recv().is_err());
+        let arrival = record_receiver.inner().try_recv().unwrap();
+        let record = RecordBuffer.receive(&record_receiver, arrival);
+        assert_eq!(record.transactions, txs.clone());
+        assert!(record_receiver.inner().try_recv().is_err());
 
         // Once bank is set to a new bank (next bank id in record_transactions),
         // record_transactions should throw MaxHeightReached
@@ -1027,7 +1030,7 @@ mod tests {
             recorder.record_transactions(next_bank_id, txs);
         assert_matches!(result, Err(PohRecorderError::MaxHeightReached));
         // Should receive nothing from PohRecorder b/c record failed
-        assert!(record_receiver.try_recv().is_err());
+        assert!(record_receiver.inner().try_recv().is_err());
     }
 
     pub(crate) fn create_slow_genesis_config(lamports: u64) -> GenesisConfigInfo {

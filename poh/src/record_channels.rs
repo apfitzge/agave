@@ -79,7 +79,7 @@ pub struct RecordSender {
     /// side can determine that no more sends are in-flight while shutting down.
     active_senders: Arc<AtomicU64>,
     bank_id_allowed_insertions: BankIdAllowedInsertions,
-    sender: Sender<Record>,
+    sender: Sender<ReservedRecord>,
     transaction_indexes: Option<Arc<Mutex<usize>>>,
 }
 
@@ -158,7 +158,7 @@ impl RecordSender {
     }
 
     fn publish(&self, record: Record) -> Result<(), RecordSenderError> {
-        match self.sender.try_send(record) {
+        match self.sender.try_send(ReservedRecord(record)) {
             Ok(_) => {
                 self.active_senders.fetch_sub(1, Ordering::AcqRel);
                 Ok(())
@@ -172,6 +172,12 @@ impl RecordSender {
     }
 }
 
+/// An arrival that must return its reserved capacity before yielding a record.
+///
+/// Intentionally opaque. Keep the payload private so callers must go through
+/// [`RecordBuffer`] to return the capacity credit before using the record.
+pub struct ReservedRecord(Record);
+
 /// A receiver for receiving [`Record`]s in the block creation loop.
 /// The receiver can shutdown the channel, preventing any further sends,
 /// and can restart the channel for a new bank id, re-enabling sends.
@@ -183,15 +189,15 @@ pub struct RecordReceiver {
     /// Packed active bank id and remaining insertions, or disabled when shut down.
     bank_id_allowed_insertions: BankIdAllowedInsertions,
     /// Bounded channel carrying reserved records.
-    receiver: Receiver<Record>,
+    receiver: Receiver<ReservedRecord>,
     /// Optional monotonic transaction index shared with senders.
     transaction_indexes: Option<Arc<Mutex<usize>>>,
 }
 
 impl RecordReceiver {
     /// Returns a reference to the inner receiver for use in `select!` macros.
-    /// After receiving from this, you must call `on_received_record` manually.
-    pub fn inner(&self) -> &Receiver<Record> {
+    /// Pass the arrival to [`RecordBuffer::receive`] to obtain the record.
+    pub fn inner(&self) -> &Receiver<ReservedRecord> {
         &self.receiver
     }
 
@@ -232,19 +238,6 @@ impl RecordReceiver {
         drop(transaction_indexes_lock);
     }
 
-    /// Drain all records that have been enqueued or reserved by active senders.
-    pub fn drain(&self) -> impl Iterator<Item = Record> + '_ {
-        core::iter::from_fn(|| self.try_recv().ok())
-    }
-
-    /// Drain all records that were already reserved by senders before shutdown.
-    ///
-    /// This names the shutdown use case explicitly, while sharing `try_recv()`'s
-    /// active-sender guarantee.
-    pub fn drain_after_shutdown(&self) -> impl Iterator<Item = Record> + '_ {
-        self.drain()
-    }
-
     /// Channel is empty and there are no active threads attempting to send.
     pub fn is_safe_to_restart(&self) -> bool {
         // The order here is important. active_senders must be checked first.
@@ -262,13 +255,10 @@ impl RecordReceiver {
     /// If a sender has already reserved capacity for this bank, do not report
     /// `Empty` until that sender either enqueues its record or fails. The block creation loop uses
     /// this to avoid completing a block before processing a record that was already admitted.
-    pub fn try_recv(&self) -> Result<Record, TryRecvError> {
+    fn try_recv(&self) -> Result<ReservedRecord, TryRecvError> {
         loop {
             match self.receiver.try_recv() {
-                Ok(record) => {
-                    self.on_received_record();
-                    return Ok(record);
-                }
+                Ok(record) => return Ok(record),
 
                 Err(TryRecvError::Empty) => {
                     // If any sender is still in-flight, we are not allowed to conclude "done".
@@ -281,10 +271,7 @@ impl RecordReceiver {
                     // a sender could have enqueued right after the previous Empty observation
                     // and then dropped active_senders back to 0. Re-check once.
                     match self.receiver.try_recv() {
-                        Ok(record) => {
-                            self.on_received_record();
-                            return Ok(record);
-                        }
+                        Ok(record) => return Ok(record),
                         Err(TryRecvError::Empty) => return Err(TryRecvError::Empty),
                         Err(e) => return Err(e),
                     }
@@ -294,15 +281,34 @@ impl RecordReceiver {
             }
         }
     }
+}
 
-    /// Notify that a record has been received.
-    /// Must be called after receiving a record from `inner()` directly.
-    pub fn on_received_record(&self) {
-        // The record has been received and processed, so increment the number
-        // of allowed insertions, so that new records can be sent.
-        self.bank_id_allowed_insertions
+/// Delivers reserved records to block creation.
+pub struct RecordBuffer;
+
+impl RecordBuffer {
+    /// Return the arrival's capacity credit and yield its record.
+    pub fn receive(&mut self, receiver: &RecordReceiver, arrival: ReservedRecord) -> Record {
+        receiver
+            .bank_id_allowed_insertions
             .0
             .fetch_add(1, Ordering::AcqRel);
+        arrival.0
+    }
+
+    /// Deliver all records reserved by senders before shutdown, including any
+    /// records still in flight.
+    pub fn drain_after_shutdown<'a>(
+        &'a mut self,
+        receiver: &'a RecordReceiver,
+    ) -> impl Iterator<Item = Record> + 'a {
+        core::iter::from_fn(|| self.try_recv(receiver).ok())
+    }
+
+    fn try_recv(&mut self, receiver: &RecordReceiver) -> Result<Record, TryRecvError> {
+        receiver
+            .try_recv()
+            .map(|arrival| self.receive(receiver, arrival))
     }
 }
 
@@ -428,8 +434,18 @@ mod tests {
         ));
 
         assert!(!receiver.is_safe_to_restart());
-        for _ in 0..BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS {
-            assert!(receiver.try_recv().is_ok());
+        let arrival = receiver.inner().try_recv().unwrap();
+        assert!(matches!(
+            sender.try_send(test_record(BankId::new(1), 1)),
+            Err(RecordSenderError::Full)
+        ));
+        let mut record_buffer = RecordBuffer;
+        assert_eq!(
+            record_buffer.receive(&receiver, arrival).bank_id,
+            BankId::new(1)
+        );
+        for _ in 1..BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS {
+            assert!(record_buffer.try_recv(&receiver).is_ok());
         }
         assert!(receiver.is_safe_to_restart());
     }
@@ -509,13 +525,14 @@ mod shuttle_tests {
                 let mut current_bank_id = bank_ids.next();
                 receiver.restart(current_bank_id);
                 let mut receives = 0;
+                let mut record_buffer = RecordBuffer;
                 while receives < ITERATIONS_PER_RUN {
                     if receiver.is_shutdown() && receiver.is_safe_to_restart() {
                         current_bank_id = bank_ids.next();
                         receiver.restart(current_bank_id);
                     }
 
-                    if let Ok(record) = receiver.try_recv() {
+                    if let Ok(record) = record_buffer.try_recv(&receiver) {
                         assert!(record.bank_id == current_bank_id, "bank_id mismatch!");
                         receives += 1;
                         receiver.shutdown();
@@ -542,7 +559,7 @@ mod shuttle_tests {
                 }
 
                 let active_at_start = sender.active_senders.load(Ordering::Acquire);
-                let result = receiver.try_recv();
+                let result = RecordBuffer.try_recv(&receiver);
                 if result.is_err() && active_at_start > 0 {
                     panic!(
                         "try_recv returned Empty while a sender was active at start of call \
@@ -569,13 +586,13 @@ mod shuttle_tests {
                 let inner_sender = sender.sender.clone();
                 shuttle::thread::spawn(move || {
                     inner_sender
-                        .try_send(test_record(BankId::new(0), 1))
+                        .try_send(ReservedRecord(test_record(BankId::new(0), 1)))
                         .unwrap();
                     active_senders.fetch_sub(1, Ordering::AcqRel);
                 });
 
                 receiver.shutdown();
-                let records: Vec<_> = receiver.drain_after_shutdown().collect();
+                let records: Vec<_> = RecordBuffer.drain_after_shutdown(&receiver).collect();
                 assert_eq!(records.len(), 1);
                 assert_eq!(records[0].bank_id, BankId::new(0));
                 assert!(receiver.is_safe_to_restart());

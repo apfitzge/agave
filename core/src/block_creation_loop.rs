@@ -35,7 +35,7 @@ use {
     solana_perf::packet::{BytesPacket, Meta, PacketBatch, bytes::Bytes},
     solana_poh::{
         poh_recorder::{GRACE_TICKS_FACTOR, MAX_GRACE_SLOTS, PohRecorder, PohRecorderError},
-        record_channels::RecordReceiver,
+        record_channels::{RecordBuffer, RecordReceiver},
     },
     solana_pubkey::Pubkey,
     solana_rpc::{rpc_subscriptions::RpcSubscriptions, slot_status_notifier::SlotStatusNotifier},
@@ -178,6 +178,7 @@ struct LeaderContext {
 
     blockstore: Arc<Blockstore>,
     record_receiver: RecordReceiver,
+    record_buffer: RecordBuffer,
     poh_recorder: Arc<RwLock<PohRecorder>>,
     leader_schedule_cache: Arc<LeaderScheduleCache>,
     bank_forks: Arc<RwLock<BankForks>>,
@@ -298,6 +299,7 @@ fn start_loop(config: BlockCreationLoopConfig, reward_certs_requestor: CertsRequ
         blockstore,
         poh_recorder: poh_recorder.clone(),
         record_receiver,
+        record_buffer: RecordBuffer,
         leader_schedule_cache,
         bank_forks,
         sharable_banks,
@@ -796,11 +798,7 @@ fn record_and_complete_block(
 
             // FLH still needs to wait for ParentReady... stop recording so we
             // don't build a giant block or OOM.
-            shutdown_and_drain_record_receiver(
-                &ctx.poh_recorder,
-                &mut ctx.record_receiver,
-                Some(&mut accumulated_txs),
-            )?;
+            shutdown_and_drain_record_receiver(ctx, Some(&mut accumulated_txs))?;
 
             // Poll periodically while waiting for ParentReady so shutdown can
             // be observed without a zero-duration spin.
@@ -825,8 +823,8 @@ fn record_and_complete_block(
                 }
             },
             recv(ctx.record_receiver.inner()) -> msg => {
-                let record = msg.map_err(|_| PohRecorderError::ChannelDisconnected)?;
-                ctx.record_receiver.on_received_record();
+                let arrival = msg.map_err(|_| PohRecorderError::ChannelDisconnected)?;
+                let record = ctx.record_buffer.receive(&ctx.record_receiver, arrival);
 
                 if optimistic_parent.is_some() {
                     accumulated_txs.extend(record.transactions.iter().cloned());
@@ -847,14 +845,14 @@ fn record_and_complete_block(
         // footer. Do not record more transactions into it or wait for reward
         // certs that are only needed for block completion.
         ctx.record_receiver.shutdown();
-        for _ in ctx.record_receiver.drain_after_shutdown() {}
+        for _ in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {}
         abort_working_bank(ctx, bank_slot)
             .map_err(|_| PohRecorderError::ResetBankError(bank_slot, bank_slot))?;
         return Err(PohRecorderError::WindowMovedOn(bank_slot));
     }
 
     // Shutdown and clear any inflight records
-    shutdown_and_drain_record_receiver(&ctx.poh_recorder, &mut ctx.record_receiver, None)?;
+    shutdown_and_drain_record_receiver(ctx, None)?;
 
     // By now, we should have received ParentReady and called handle_parent_ready(), unless
     // we're behind and the window has moved on.
@@ -995,7 +993,7 @@ fn abort_failed_working_bank(
     slot: Slot,
 ) -> Result<(), BankForksControllerError> {
     ctx.record_receiver.shutdown();
-    for _ in ctx.record_receiver.drain_after_shutdown() {}
+    for _ in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {}
     abort_working_bank(ctx, slot)
 }
 
@@ -1069,11 +1067,7 @@ fn handle_parent_ready(
     // Important: We must shutdown and drain the record receiver BEFORE sending the UpdateParent
     // marker. Otherwise, we could end up sending records for the old bank after the UpdateParent,
     // which causes a divergence between the leader and replayers.
-    shutdown_and_drain_record_receiver(
-        &ctx.poh_recorder,
-        &mut ctx.record_receiver,
-        Some(&mut accumulated_txs),
-    )?;
+    shutdown_and_drain_record_receiver(ctx, Some(&mut accumulated_txs))?;
     send_update_parent(&ctx.poh_recorder, leader_window_info.parent_block)?;
 
     let slot = leader_window_info.start_slot;
@@ -1188,21 +1182,21 @@ fn update_leader_window_clock(ctx: &LeaderContext, slot: Slot, started_at: Insta
 /// When `accumulated_txs` is provided, the drained transactions are retained so
 /// sad handover can reschedule them against the recreated bank.
 fn shutdown_and_drain_record_receiver(
-    poh_recorder: &RwLock<PohRecorder>,
-    record_receiver: &mut RecordReceiver,
+    ctx: &mut LeaderContext,
     mut accumulated_txs: Option<&mut Vec<VersionedTransaction>>,
 ) -> Result<(), PohRecorderError> {
-    record_receiver.shutdown();
+    ctx.record_receiver.shutdown();
 
-    for record in record_receiver.drain_after_shutdown() {
+    for record in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {
         if let Some(accumulated_txs) = accumulated_txs.as_deref_mut() {
             accumulated_txs.extend(record.transactions.iter().cloned());
         }
 
-        poh_recorder
-            .write()
-            .unwrap()
-            .record(record.bank_id, record.mixin, record.transactions)?;
+        ctx.poh_recorder.write().unwrap().record(
+            record.bank_id,
+            record.mixin,
+            record.transactions,
+        )?;
     }
 
     Ok(())
@@ -1620,6 +1614,7 @@ mod tests {
                 highest_finalized: Arc::new(RwLock::new(None)),
                 blockstore,
                 record_receiver,
+                record_buffer: RecordBuffer,
                 poh_recorder,
                 leader_schedule_cache,
                 sharable_banks: bank_forks.read().unwrap().sharable_banks(),
@@ -1916,7 +1911,7 @@ mod tests {
         assert!(!bank.should_replay_from_blockstore());
         let in_flight_commit = bank.freeze_lock();
         ctx.record_receiver.shutdown();
-        for _ in ctx.record_receiver.drain_after_shutdown() {}
+        for _ in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {}
         let (abort_started_sender, abort_started_receiver) = bounded(1024);
         let (abort_done_sender, abort_done_receiver) = bounded(1024);
         std::thread::scope(|scope| {
