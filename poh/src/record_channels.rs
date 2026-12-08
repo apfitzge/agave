@@ -95,11 +95,11 @@ impl RecordSender {
                 .as_ref()
                 .map(|transaction_indexes| transaction_indexes.lock().unwrap());
 
-            if !self.reserve(record.bank_id)? {
+            let Some(sequence) = self.reserve(record.bank_id)? else {
                 continue;
-            }
+            };
 
-            self.publish(record)?;
+            self.publish(ReservedRecord { sequence, record })?;
             return Ok(transaction_indexes.map(|mut transaction_indexes| {
                 let transaction_starting_index = *transaction_indexes;
                 *transaction_indexes += num_transactions;
@@ -108,9 +108,9 @@ impl RecordSender {
         }
     }
 
-    /// Reserve one channel slot. A failed CAS returns `Ok(false)` so the caller
-    /// can retry after releasing the optional transaction-index lock.
-    fn reserve(&self, record_bank_id: BankId) -> Result<bool, RecordSenderError> {
+    /// Reserve one channel slot and return its sequence. A failed CAS returns
+    /// `Ok(None)` so the caller can retry after releasing the optional transaction-index lock.
+    fn reserve(&self, record_bank_id: BankId) -> Result<Option<u64>, RecordSenderError> {
         // Get the current bank_id and allowed insertions.
         // If there are no allowed insertions, the channel is full - just return immediately.
         // If the `record`'s bank_id is different from the current bank_id,
@@ -155,14 +155,14 @@ impl RecordSender {
         {
             // Failed to reserve space, decrement active senders and try again.
             self.active_senders.fetch_sub(1, Ordering::AcqRel);
-            return Ok(false);
+            return Ok(None);
         }
 
-        Ok(true)
+        Ok(Some(sequence))
     }
 
-    fn publish(&self, record: Record) -> Result<(), RecordSenderError> {
-        match self.sender.try_send(ReservedRecord(record)) {
+    fn publish(&self, record: ReservedRecord) -> Result<(), RecordSenderError> {
+        match self.sender.try_send(record) {
             Ok(_) => {
                 self.active_senders.fetch_sub(1, Ordering::AcqRel);
                 Ok(())
@@ -180,7 +180,14 @@ impl RecordSender {
 ///
 /// Intentionally opaque. Keep the payload private so callers must go through
 /// [`RecordBuffer`] to return the capacity credit before using the record.
-pub struct ReservedRecord(Record);
+pub struct ReservedRecord {
+    #[allow(
+        dead_code,
+        reason = "The sequence is used by the receive-side reordering step."
+    )]
+    sequence: u64,
+    record: Record,
+}
 
 /// A receiver for receiving [`Record`]s in the block creation loop.
 /// The receiver can shutdown the channel, preventing any further sends,
@@ -297,7 +304,7 @@ impl RecordBuffer {
             .bank_id_allowed_insertions
             .0
             .fetch_add(1, Ordering::AcqRel);
-        arrival.0
+        arrival.record
     }
 
     /// Deliver all records reserved by senders before shutdown, including any
@@ -477,9 +484,14 @@ mod tests {
         receiver.restart(bank_id);
         let mut buffer = RecordBuffer;
 
-        for sequence in 1..=BankIdAllowedInsertions::SEQUENCE_MASK + 1 {
+        for sequence in 1..=BankIdAllowedInsertions::SEQUENCE_MASK + 2 {
             sender.try_send(test_record(bank_id, 1)).unwrap();
-            assert_eq!(buffer.try_recv(&receiver).unwrap().bank_id, bank_id);
+            let arrival = receiver.inner().try_recv().unwrap();
+            assert_eq!(
+                arrival.sequence,
+                (sequence - 1) & BankIdAllowedInsertions::SEQUENCE_MASK,
+            );
+            assert_eq!(buffer.receive(&receiver, arrival).bank_id, bank_id);
             let packed = sender.bank_id_allowed_insertions.0.load(Ordering::Acquire);
             assert_eq!(BankIdAllowedInsertions::bank_id(packed), EncodedBankId::MAX);
             assert_eq!(
@@ -622,16 +634,15 @@ mod shuttle_tests {
                 let (sender, mut receiver) = record_channels(false);
                 receiver.restart(BankId::new(0));
 
-                // Model a sender that reserved capacity before shutdown but
-                // has not yet enqueued its record on the inner channel.
-                sender.active_senders.fetch_add(1, Ordering::AcqRel);
-                let active_senders = sender.active_senders.clone();
-                let inner_sender = sender.sender.clone();
+                // Pause a sender between reservation and publication.
+                let sequence = sender.reserve(BankId::FIRST).unwrap().unwrap();
                 shuttle::thread::spawn(move || {
-                    inner_sender
-                        .try_send(ReservedRecord(test_record(BankId::new(0), 1)))
+                    sender
+                        .publish(ReservedRecord {
+                            sequence,
+                            record: test_record(BankId::FIRST, 1),
+                        })
                         .unwrap();
-                    active_senders.fetch_sub(1, Ordering::AcqRel);
                 });
 
                 receiver.shutdown();
