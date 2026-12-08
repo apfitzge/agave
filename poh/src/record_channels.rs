@@ -95,63 +95,78 @@ impl RecordSender {
                 .as_ref()
                 .map(|transaction_indexes| transaction_indexes.lock().unwrap());
 
-            // Get the current bank_id and allowed insertions.
-            // If there are no allowed insertions, the channel is full - just return immediately.
-            // If the `record`'s bank_id is different from the current bank_id,
-            // return immediately.
-            let current_bank_id_allowed_insertions =
-                self.bank_id_allowed_insertions.0.load(Ordering::Acquire);
-            let (bank_id, allowed_insertions) = (
-                BankIdAllowedInsertions::bank_id(current_bank_id_allowed_insertions),
-                BankIdAllowedInsertions::allowed_insertions(current_bank_id_allowed_insertions),
-            );
-
-            if bank_id == EncodedBankId::DISABLED {
-                return Err(RecordSenderError::Shutdown);
-            }
-            if bank_id != EncodedBankId::new(record.bank_id) {
-                return Err(RecordSenderError::InactiveBankId);
-            }
-            if allowed_insertions == 0 {
-                return Err(RecordSenderError::Full);
-            }
-
-            let new_bank_id_allowed_insertions =
-                BankIdAllowedInsertions::encoded_value(bank_id, allowed_insertions.wrapping_sub(1));
-
-            // Increment this before CAS so the receiver can see this send is in-flight.
-            self.active_senders.fetch_add(1, Ordering::AcqRel);
-
-            if self
-                .bank_id_allowed_insertions
-                .0
-                .compare_exchange(
-                    current_bank_id_allowed_insertions,
-                    new_bank_id_allowed_insertions,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-                .is_err()
-            {
-                // Failed to reserve space, decrement active senders and try again.
-                self.active_senders.fetch_sub(1, Ordering::AcqRel);
+            if !self.reserve(record.bank_id)? {
                 continue;
             }
 
-            match self.sender.try_send(record) {
-                Ok(_) => {
-                    self.active_senders.fetch_sub(1, Ordering::AcqRel);
-                    return Ok(transaction_indexes.map(|mut transaction_indexes| {
-                        let transaction_starting_index = *transaction_indexes;
-                        *transaction_indexes += num_transactions;
-                        transaction_starting_index
-                    }));
-                }
-                Err(err) => {
-                    assert!(err.is_disconnected());
-                    self.active_senders.fetch_sub(1, Ordering::AcqRel);
-                    return Err(RecordSenderError::Disconnected);
-                }
+            self.publish(record)?;
+            return Ok(transaction_indexes.map(|mut transaction_indexes| {
+                let transaction_starting_index = *transaction_indexes;
+                *transaction_indexes += num_transactions;
+                transaction_starting_index
+            }));
+        }
+    }
+
+    /// Reserve one channel slot. A failed CAS returns `Ok(false)` so the caller
+    /// can retry after releasing the optional transaction-index lock.
+    fn reserve(&self, record_bank_id: BankId) -> Result<bool, RecordSenderError> {
+        // Get the current bank_id and allowed insertions.
+        // If there are no allowed insertions, the channel is full - just return immediately.
+        // If the `record`'s bank_id is different from the current bank_id,
+        // return immediately.
+        let current_bank_id_allowed_insertions =
+            self.bank_id_allowed_insertions.0.load(Ordering::Acquire);
+        let (bank_id, allowed_insertions) = (
+            BankIdAllowedInsertions::bank_id(current_bank_id_allowed_insertions),
+            BankIdAllowedInsertions::allowed_insertions(current_bank_id_allowed_insertions),
+        );
+
+        if bank_id == EncodedBankId::DISABLED {
+            return Err(RecordSenderError::Shutdown);
+        }
+        if bank_id != EncodedBankId::new(record_bank_id) {
+            return Err(RecordSenderError::InactiveBankId);
+        }
+        if allowed_insertions == 0 {
+            return Err(RecordSenderError::Full);
+        }
+
+        let new_bank_id_allowed_insertions =
+            BankIdAllowedInsertions::encoded_value(bank_id, allowed_insertions.wrapping_sub(1));
+
+        // Increment this before CAS so the receiver can see this send is in-flight.
+        self.active_senders.fetch_add(1, Ordering::AcqRel);
+
+        if self
+            .bank_id_allowed_insertions
+            .0
+            .compare_exchange(
+                current_bank_id_allowed_insertions,
+                new_bank_id_allowed_insertions,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            // Failed to reserve space, decrement active senders and try again.
+            self.active_senders.fetch_sub(1, Ordering::AcqRel);
+            return Ok(false);
+        }
+
+        Ok(true)
+    }
+
+    fn publish(&self, record: Record) -> Result<(), RecordSenderError> {
+        match self.sender.try_send(record) {
+            Ok(_) => {
+                self.active_senders.fetch_sub(1, Ordering::AcqRel);
+                Ok(())
+            }
+            Err(err) => {
+                assert!(err.is_disconnected());
+                self.active_senders.fetch_sub(1, Ordering::AcqRel);
+                Err(RecordSenderError::Disconnected)
             }
         }
     }
