@@ -36,7 +36,7 @@ pub const TARGET_NUM_TRANSACTIONS_PER_BATCH: usize = 64;
 
 pub(crate) const ENTRY_OVERHEAD_BYTES: u64 = 48;
 
-const SERIALIZED_ENTRIES_OVERHEAD: u64 = ENTRY_OVERHEAD_BYTES + 8; // Vec<Entry> length
+const ENTRY_BATCH_PREFIX_BYTES: u64 = 8; // Vec<Entry> length
 
 #[derive(Debug)]
 pub struct ExecutionFlags {
@@ -404,7 +404,7 @@ impl Consumer {
             };
         }
 
-        let mut entry_bytes = SERIALIZED_ENTRIES_OVERHEAD;
+        let mut entry_bytes = ENTRY_OVERHEAD_BYTES;
         let (processed_transactions, processing_results_to_transactions_us) = measure_us!({
             let mut processed_transactions =
                 Vec::with_capacity(processed_counts.processed_transactions_count as usize);
@@ -427,15 +427,18 @@ impl Consumer {
         execute_and_commit_timings.freeze_lock_us = freeze_lock_us;
         drop(tx_execution_guard);
 
-        let reserved_bytes =
-            bank.entry_bytes_budget()
-                .reserve(entry_bytes)
-                .map_err(|err| match err {
-                    EntryBytesReserveError::ExceedsSlotLimit => PohRecorderError::MaxHeightReached,
-                });
+        let reserved_bytes = bank
+            .entry_bytes_budget()
+            .reserve(entry_bytes + ENTRY_BATCH_PREFIX_BYTES)
+            .map_err(|err| match err {
+                EntryBytesReserveError::ExceedsSlotLimit => PohRecorderError::MaxHeightReached,
+            });
         let (record_transactions_summary, record_us) = measure_us!(reserved_bytes.map(|_| {
-            self.transaction_recorder
-                .record_transactions(bank.bank_id(), processed_transactions)
+            self.transaction_recorder.record_transactions(
+                bank.bank_id(),
+                processed_transactions,
+                entry_bytes,
+            )
         }));
         execute_and_commit_timings.record_us = record_us;
 
@@ -581,6 +584,7 @@ mod tests {
             state::{AddressLookupTable, LookupTableMeta},
         },
         solana_cost_model::cost_model::CostModel,
+        solana_entry::entry::Entry,
         solana_fee_calculator::FeeCalculator,
         solana_hash::Hash,
         solana_instruction_error::InstructionError,
@@ -815,6 +819,15 @@ mod tests {
             .unwrap();
         assert_eq!(record.bank_id, bank.bank_id());
         assert_eq!(record.transactions.len(), 1);
+        assert_eq!(
+            record.entry_bytes(),
+            wincode::serialized_size(&Entry {
+                num_hashes: 1,
+                hash: record.mixin,
+                transactions: record.transactions,
+            })
+            .unwrap()
+        );
 
         let transactions = sanitize_transactions(vec![system_transaction::transfer(
             &mint_keypair,

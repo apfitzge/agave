@@ -127,15 +127,28 @@ pub struct Record {
     pub mixin: Hash,
     pub transactions: Vec<VersionedTransaction>,
     pub bank_id: BankId,
+    entry_bytes: u64,
 }
 
 impl Record {
-    pub fn new(mixin: Hash, transactions: Vec<VersionedTransaction>, bank_id: BankId) -> Self {
+    /// Construct a record with the caller's precomputed serialized entry size.
+    pub fn new(
+        mixin: Hash,
+        transactions: Vec<VersionedTransaction>,
+        bank_id: BankId,
+        entry_bytes: u64,
+    ) -> Self {
         Self {
             mixin,
             transactions,
             bank_id,
+            entry_bytes,
         }
+    }
+
+    /// Serialized size of the entry, excluding the entry batch's vector length.
+    pub fn entry_bytes(&self) -> u64 {
+        self.entry_bytes
     }
 }
 

@@ -1518,6 +1518,19 @@ mod tests {
         tempfile::TempDir,
     };
 
+    fn test_record(
+        bank_id: solana_runtime::bank::BankId,
+        transaction: VersionedTransaction,
+    ) -> Record {
+        let entry = solana_entry::entry::Entry {
+            num_hashes: 1,
+            hash: Hash::new_unique(),
+            transactions: vec![transaction],
+        };
+        let entry_bytes = wincode::serialized_size(&entry).unwrap();
+        Record::new(entry.hash, entry.transactions, bank_id, entry_bytes)
+    }
+
     fn versioned_transfer(lamports: u64) -> VersionedTransaction {
         let from = Keypair::new();
         VersionedTransaction::from(system_transaction::transfer(
@@ -2011,11 +2024,7 @@ mod tests {
         create_and_insert_leader_bank(1, root_bank, 0, &mut ctx).unwrap();
         let bank_id = ctx.poh_recorder.read().unwrap().bank().unwrap().bank_id();
         record_sender
-            .try_send(Record::new(
-                Hash::new_unique(),
-                vec![versioned_transfer(1)],
-                bank_id,
-            ))
+            .try_send(test_record(bank_id, versioned_transfer(1)))
             .unwrap();
 
         let mut slot_metrics = SlotMetrics::new(1, true);
@@ -2107,11 +2116,7 @@ mod tests {
         let accumulated_tx = versioned_transfer(1);
         let drained_tx = versioned_transfer(2);
         record_sender
-            .try_send(Record::new(
-                Hash::new_unique(),
-                vec![drained_tx.clone()],
-                optimistic_bank_id,
-            ))
+            .try_send(test_record(optimistic_bank_id, drained_tx.clone()))
             .unwrap();
 
         // The new parent arrives with the parent ready; when it replaces the optimistic parent at

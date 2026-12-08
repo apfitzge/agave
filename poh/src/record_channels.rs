@@ -489,11 +489,14 @@ mod tests {
     use {super::*, solana_hash::Hash, solana_transaction::versioned::VersionedTransaction};
 
     pub(super) fn test_record(bank_id: BankId, num_transactions: usize) -> Record {
-        Record {
+        // These synthetic records exercise channel ordering and capacity.
+        const TEST_ENTRY_BYTES: u64 = 256;
+        Record::new(
+            Hash::default(),
+            vec![VersionedTransaction::default(); num_transactions],
             bank_id,
-            transactions: vec![VersionedTransaction::default(); num_transactions],
-            mixin: Hash::default(),
-        }
+            TEST_ENTRY_BYTES,
+        )
     }
 
     #[test]

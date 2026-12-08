@@ -638,6 +638,7 @@ mod tests {
             to_banking_packet_batch, to_single_banking_packet_batch,
         },
         solana_entry::entry::{self, EntrySlice},
+        solana_hash::Hash,
         solana_keypair::Keypair,
         solana_ledger::{
             blockstore::Blockstore,
@@ -1016,7 +1017,13 @@ mod tests {
             system_transaction::transfer(&keypair2, &pubkey2, 1, genesis_config.hash()).into(),
         ];
 
-        let summary = recorder.record_transactions(bank.bank_id(), txs.clone());
+        let entry_bytes = wincode::serialized_size(&solana_entry::entry::Entry {
+            num_hashes: 1,
+            hash: Hash::default(),
+            transactions: txs.clone(),
+        })
+        .unwrap();
+        let summary = recorder.record_transactions(bank.bank_id(), txs.clone(), entry_bytes);
         assert!(summary.result.is_ok());
         let arrival = record_receiver.inner().try_recv().unwrap();
         let record = RecordBuffer::default()
@@ -1029,7 +1036,7 @@ mod tests {
         // record_transactions should throw MaxHeightReached
         let next_bank_id = bank.bank_id_generator().next();
         let RecordTransactionsSummary { result, .. } =
-            recorder.record_transactions(next_bank_id, txs);
+            recorder.record_transactions(next_bank_id, txs, entry_bytes);
         assert_matches!(result, Err(PohRecorderError::MaxHeightReached));
         // Should receive nothing from PohRecorder b/c record failed
         assert!(record_receiver.inner().try_recv().is_err());

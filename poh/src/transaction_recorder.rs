@@ -47,13 +47,13 @@ impl TransactionRecorder {
         Self { record_sender }
     }
 
-    /// Hashes `transactions` and sends them to the block creation loop for recording. Waits for
-    /// response up to 1s.
-    /// Panics on unexpected (non-`MaxHeightReached`) errors.
+    /// Hashes and submits transactions with their precomputed serialized entry
+    /// size, including the entry header and excluding the batch vector length.
     pub fn record_transactions(
         &self,
         bank_id: BankId,
         transactions: Vec<VersionedTransaction>,
+        entry_bytes: u64,
     ) -> RecordTransactionsSummary {
         let mut record_transactions_timings = RecordTransactionsTimings::default();
         let mut starting_transaction_index = None;
@@ -62,7 +62,8 @@ impl TransactionRecorder {
             let (hash, hash_us) = measure_us!(hash_transactions(&transactions));
             record_transactions_timings.hash_us = Saturating(hash_us);
 
-            let (res, poh_record_us) = measure_us!(self.record(bank_id, hash, transactions));
+            let (res, poh_record_us) =
+                measure_us!(self.record(bank_id, hash, transactions, entry_bytes));
             record_transactions_timings.poh_record_us = Saturating(poh_record_us);
 
             match res {
@@ -106,8 +107,9 @@ impl TransactionRecorder {
         bank_id: BankId,
         mixin: Hash,
         transactions: Vec<VersionedTransaction>,
+        entry_bytes: u64,
     ) -> Result<Option<usize>, RecordSenderError> {
         self.record_sender
-            .try_send(Record::new(mixin, transactions, bank_id))
+            .try_send(Record::new(mixin, transactions, bank_id, entry_bytes))
     }
 }
