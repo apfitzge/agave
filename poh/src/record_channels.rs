@@ -132,8 +132,12 @@ impl RecordSender {
             return Err(RecordSenderError::Full);
         }
 
-        let new_bank_id_allowed_insertions =
-            BankIdAllowedInsertions::encoded_value(bank_id, allowed_insertions.wrapping_sub(1));
+        let sequence = BankIdAllowedInsertions::sequence(current_bank_id_allowed_insertions);
+        let new_bank_id_allowed_insertions = BankIdAllowedInsertions::encoded_value(
+            bank_id,
+            allowed_insertions.wrapping_sub(1),
+            sequence.wrapping_add(1) & BankIdAllowedInsertions::SEQUENCE_MASK,
+        );
 
         // Increment this before CAS so the receiver can see this send is in-flight.
         self.active_senders.fetch_add(1, Ordering::AcqRel);
@@ -228,7 +232,7 @@ impl RecordReceiver {
                 });
 
         self.bank_id_allowed_insertions.0.store(
-            BankIdAllowedInsertions::encoded_value(bank_id, self.capacity),
+            BankIdAllowedInsertions::encoded_value(bank_id, self.capacity, 0),
             Ordering::Release,
         );
 
@@ -318,8 +322,7 @@ impl RecordBuffer {
 struct EncodedBankId(u64);
 
 impl EncodedBankId {
-    const BITS: u64 =
-        BankIdAllowedInsertions::NUM_BITS - BankIdAllowedInsertions::ALLOWED_INSERTIONS_BITS;
+    const BITS: u64 = BankIdAllowedInsertions::NUM_BITS - BankIdAllowedInsertions::BANK_ID_SHIFT;
 
     const DISABLED: Self = Self((1 << Self::BITS) - 1);
     const MAX: Self = Self(Self::DISABLED.0 - 1);
@@ -331,8 +334,16 @@ impl EncodedBankId {
     }
 }
 
-/// Encoded u64 where the upper 54 bits are the bank_id and the lower 10 bits are
-/// the number of allowed insertions at the current time.
+/// Packed bank ID, next reservation sequence, and available channel credits.
+///
+/// ```text
+/// [ bank_id           | next_sequence  | allowed_insertions ]
+/// [ bits 63..=20 (44) | 19..=10 (10)   | 9..=0 (10)         ]
+/// ```
+///
+/// The all-ones bank ID (`2^44 - 1`) marks shutdown. The maximum live bank ID
+/// is `2^44 - 2`. The sequence wraps after 1024 reservations.
+///
 /// Each [`Record`] is a separate hash in the PoH stream, so the number of allowed
 /// insertions guarantees enough space for every record that is sent.
 /// The allowed insertions uses 10 bits allowing up to 1023 insertions at a
@@ -350,8 +361,12 @@ impl BankIdAllowedInsertions {
     const ALLOWED_INSERTIONS_BITS: u64 = 10;
 
     const MAX_ALLOWED_INSERTIONS: u64 = (1 << Self::ALLOWED_INSERTIONS_BITS) - 1;
+    const SEQUENCE_BITS: u64 = 10;
+    const SEQUENCE_MASK: u64 = (1 << Self::SEQUENCE_BITS) - 1;
+    const SEQUENCE_SHIFT: u64 = Self::ALLOWED_INSERTIONS_BITS;
+    const BANK_ID_SHIFT: u64 = Self::SEQUENCE_SHIFT + Self::SEQUENCE_BITS;
 
-    const SHUTDOWN: u64 = Self::encoded_value(EncodedBankId::DISABLED, 0);
+    const SHUTDOWN: u64 = Self::encoded_value(EncodedBankId::DISABLED, 0, 0);
 
     /// Create a new `BankIdAllowedInsertions` with state consistent with a
     /// shutdown state:
@@ -366,14 +381,19 @@ impl BankIdAllowedInsertions {
         self.0.store(Self::SHUTDOWN, Ordering::Release);
     }
 
-    const fn encoded_value(bank_id: EncodedBankId, allowed_insertions: u64) -> u64 {
+    const fn encoded_value(bank_id: EncodedBankId, allowed_insertions: u64, sequence: u64) -> u64 {
         assert!(allowed_insertions <= Self::MAX_ALLOWED_INSERTIONS);
-        (bank_id.0 << Self::ALLOWED_INSERTIONS_BITS) | allowed_insertions
+        assert!(sequence <= Self::SEQUENCE_MASK);
+        (bank_id.0 << Self::BANK_ID_SHIFT) | (sequence << Self::SEQUENCE_SHIFT) | allowed_insertions
     }
 
     /// The current bank_id, or [`EncodedBankId::DISABLED`] if shutdown.
     fn bank_id(value: u64) -> EncodedBankId {
-        EncodedBankId(value >> Self::ALLOWED_INSERTIONS_BITS)
+        EncodedBankId(value >> Self::BANK_ID_SHIFT)
+    }
+
+    fn sequence(value: u64) -> u64 {
+        (value >> Self::SEQUENCE_SHIFT) & Self::SEQUENCE_MASK
     }
 
     /// How many insertions/sends are allowed at this time.
@@ -448,6 +468,29 @@ mod tests {
             assert!(record_buffer.try_recv(&receiver).is_ok());
         }
         assert!(receiver.is_safe_to_restart());
+    }
+
+    #[test]
+    fn test_reservation_sequence_wraps_without_changing_other_fields() {
+        let (sender, mut receiver) = record_channels(false);
+        let bank_id = BankId::new(EncodedBankId::MAX.0);
+        receiver.restart(bank_id);
+        let mut buffer = RecordBuffer;
+
+        for sequence in 1..=BankIdAllowedInsertions::SEQUENCE_MASK + 1 {
+            sender.try_send(test_record(bank_id, 1)).unwrap();
+            assert_eq!(buffer.try_recv(&receiver).unwrap().bank_id, bank_id);
+            let packed = sender.bank_id_allowed_insertions.0.load(Ordering::Acquire);
+            assert_eq!(BankIdAllowedInsertions::bank_id(packed), EncodedBankId::MAX);
+            assert_eq!(
+                BankIdAllowedInsertions::sequence(packed),
+                sequence & BankIdAllowedInsertions::SEQUENCE_MASK,
+            );
+            assert_eq!(
+                BankIdAllowedInsertions::allowed_insertions(packed),
+                BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS,
+            );
+        }
     }
 
     #[test]
