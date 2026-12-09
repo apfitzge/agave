@@ -18,6 +18,8 @@ use {
 const FEC_SET_BYTES: u64 = get_data_shred_bytes_per_batch_typical();
 const FEC_BATCH_PADDING_THRESHOLD_BYTES: u64 = FEC_SET_BYTES / 20;
 const ENTRY_BATCH_PREFIX_BYTES: u64 = 8; // Vec<Entry> length
+// Header, optional UpdateParent, footer, and final tick.
+const RESERVED_FEC_SETS: u64 = 4;
 
 /// High bit of `active_senders`. While set, senders cannot take new snapshots.
 const RESERVATIONS_BLOCKED: u64 = 1 << 63;
@@ -299,7 +301,7 @@ impl RecordReceiver {
             .bank_id
             .store(u64::from(bank_id), Ordering::Release);
         self.bank_id_allowed_insertions.packed.store(
-            BankIdAllowedInsertions::encoded_value(self.capacity, 0, 0, 0),
+            BankIdAllowedInsertions::encoded_value(self.capacity, 0, RESERVED_FEC_SETS, 0),
             Ordering::Release,
         );
 
@@ -469,7 +471,8 @@ impl RecordBuffer {
 /// [ 63 (1)   | 62..=46 (17) | 45..=31 (15)  | 30..=20 (11)      | 19..=10 (10)   | 9..=0 (10)         ]
 /// ```
 ///
-/// FEC fullness is the number of bytes used in the current FEC set.
+/// FEC sets charged includes the sets reserved for markers and the final tick.
+/// FEC fullness is the number of bytes used in the current transaction FEC set.
 /// Restart waits for all old snapshots to be released before reusing the word.
 /// The sequence wraps after 1024 reservations.
 ///
@@ -740,7 +743,7 @@ mod tests {
             (FEC_SET_BYTES - ENTRY_BATCH_PREFIX_BYTES - 1, 5, 0),
             (1, 6, ENTRY_BATCH_PREFIX_BYTES + 1),
         ];
-        for (entry_bytes, expected_fec_sets_charged, expected_fec_fullness) in cases {
+        for (entry_bytes, expected_transaction_fec_sets, expected_fec_fullness) in cases {
             let record = Record::new(
                 Hash::default(),
                 vec![VersionedTransaction::default()],
@@ -751,7 +754,7 @@ mod tests {
             let state = packed.load(Ordering::Acquire);
             assert_eq!(
                 BankIdAllowedInsertions::fec_sets_charged(state),
-                expected_fec_sets_charged
+                RESERVED_FEC_SETS.wrapping_add(expected_transaction_fec_sets)
             );
             assert_eq!(
                 BankIdAllowedInsertions::fec_fullness(state),
@@ -774,10 +777,10 @@ mod tests {
             .collect();
         assert_eq!(ends_batch, [false, true, false, false, true, false]);
         let state = packed.load(Ordering::Acquire);
-        let (_, expected_fec_sets_charged, expected_fec_fullness) = cases[cases.len() - 1];
+        let (_, expected_transaction_fec_sets, expected_fec_fullness) = cases[cases.len() - 1];
         assert_eq!(
             BankIdAllowedInsertions::fec_sets_charged(state),
-            expected_fec_sets_charged
+            RESERVED_FEC_SETS.wrapping_add(expected_transaction_fec_sets)
         );
         assert_eq!(
             BankIdAllowedInsertions::fec_fullness(state),
@@ -785,7 +788,10 @@ mod tests {
         );
         receiver.restart(BankId::new(1));
         let state = packed.load(Ordering::Acquire);
-        assert_eq!(BankIdAllowedInsertions::fec_sets_charged(state), 0);
+        assert_eq!(
+            BankIdAllowedInsertions::fec_sets_charged(state),
+            RESERVED_FEC_SETS
+        );
         assert_eq!(BankIdAllowedInsertions::fec_fullness(state), 0);
     }
 
@@ -816,7 +822,10 @@ mod tests {
             .bank_id_allowed_insertions
             .packed
             .load(Ordering::Acquire);
-        assert_eq!(BankIdAllowedInsertions::fec_sets_charged(packed), 2);
+        assert_eq!(
+            BankIdAllowedInsertions::fec_sets_charged(packed),
+            RESERVED_FEC_SETS.wrapping_add(2)
+        );
         assert_eq!(
             BankIdAllowedInsertions::fec_fullness(packed),
             TEST_ENTRY_BYTES + ENTRY_BATCH_PREFIX_BYTES
@@ -940,12 +949,8 @@ mod shuttle_tests {
                 // Pause a sender after reading an open snapshot, before its CAS.
                 sender.active_senders.fetch_add(1, Ordering::AcqRel);
                 let snapshot = packed.load(Ordering::Acquire);
-                let reserved = BankIdAllowedInsertions::encoded_value(
-                    receiver.capacity.wrapping_sub(1),
-                    1,
-                    0,
-                    0,
-                );
+                let reserved =
+                    BankIdAllowedInsertions::after_reservation(snapshot, TEST_ENTRY_BYTES);
 
                 receiver.shutdown();
                 assert!(receiver.is_shutdown_and_drained());

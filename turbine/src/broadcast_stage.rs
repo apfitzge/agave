@@ -26,7 +26,7 @@ use {
     solana_measure::measure::Measure,
     solana_metrics::inc_new_counter_error,
     solana_net_utils::SocketAddrSpace,
-    solana_poh::poh_recorder::WorkingBankMessage,
+    solana_poh::{poh_recorder::WorkingBankMessage, record_channels::RecordSender},
     solana_pubkey::Pubkey,
     solana_runtime::{bank::MAX_LEADER_SCHEDULE_STAKES, bank_forks::BankForks},
     solana_streamer::sendmmsg::{SendPktsError, batch_send},
@@ -59,11 +59,8 @@ const _: () = const {
 const CLUSTER_NODES_CACHE_NUM_EPOCH_CAP: usize = MAX_LEADER_SCHEDULE_STAKES as usize;
 const CLUSTER_NODES_CACHE_TTL: Duration = Duration::from_secs(5);
 
-// Capacity in batches. One batch typically packs 1-2 FEC sets worth of bytes
-// (see get_target_batch_bytes_default), so this is at least 4 slots' worth of
-// broadcast traffic. Filling the channel means the consumer (blockstore record
-// or socket transmit) has fallen at least 4 slots behind, which means we've
-// been skipped already.
+// Capacity in batches. Each nonempty batch uses at least one FEC set, so the
+// channel can buffer at least four slots of broadcast traffic.
 const BROADCAST_CHANNEL_CAPACITY: usize = MAX_FEC_SETS_PER_SLOT as usize * 4;
 
 pub(crate) type RecordReceiver = Receiver<(Arc<Vec<Shred>>, Option<BroadcastShredBatchInfo>)>;
@@ -174,6 +171,7 @@ impl BroadcastStage {
         socket_sender: &Sender<(Arc<Vec<Shred>>, Option<BroadcastShredBatchInfo>)>,
         blockstore_sender: &Sender<(Arc<Vec<Shred>>, Option<BroadcastShredBatchInfo>)>,
         mut broadcast_stage_run: StandardBroadcastRun,
+        record_sender: &RecordSender,
     ) {
         let mut pinnable_slice = blockstore.new_pinnable_slice();
         let mut write_batch = blockstore.get_write_batch();
@@ -186,6 +184,7 @@ impl BroadcastStage {
                 receiver,
                 socket_sender,
                 blockstore_sender,
+                record_sender,
             );
 
             if Self::should_exit_on_error(res, "run") {
@@ -242,6 +241,7 @@ impl BroadcastStage {
         shred_version: u16,
         xdp_sender: Option<XdpSender>,
         votor_event_sender: VotorEventSender,
+        record_sender: RecordSender,
     ) -> Self {
         let mut broadcast_stage_run =
             StandardBroadcastRun::new(shred_version, votor_event_sender, leader_schedule_cache);
@@ -263,6 +263,7 @@ impl BroadcastStage {
                         &socket_sender,
                         &blockstore_sender,
                         bs_run,
+                        &record_sender,
                     )
                 })
                 .unwrap()
@@ -589,6 +590,7 @@ pub mod test {
 
         // Start up the broadcast stage
         let shred_version = 0;
+        let (record_sender, _record_receiver) = solana_poh::record_channels::record_channels(false);
         let broadcast_service = BroadcastStage::new(
             leader_info.sockets.broadcast,
             cluster_info,
@@ -600,6 +602,7 @@ pub mod test {
             shred_version,
             None,
             votor_event_sender,
+            record_sender,
         );
 
         MockBroadcastStage {
@@ -644,6 +647,9 @@ pub mod test {
                     ))
                     .expect("Expect successful send to broadcast service");
             }
+            entry_sender
+                .send((bank, (RecorderMessage::EndBatch, max_tick_height)))
+                .expect("Expect successful send to broadcast service");
         }
 
         trace!(

@@ -701,6 +701,16 @@ impl PohRecorder {
                     (working_bank.bank.clone(), tick),
                 )
                 .map_err(PohRecorderError::SendError);
+                if send_result.is_ok() && *tick_height == working_bank.max_tick_height {
+                    send_result = send_working_bank_message(
+                        &self.working_bank_sender,
+                        (
+                            working_bank.bank.clone(),
+                            (RecorderMessage::EndBatch, *tick_height),
+                        ),
+                    )
+                    .map_err(PohRecorderError::SendError);
+                }
                 if send_result.is_err() {
                     break;
                 }
@@ -1368,7 +1378,10 @@ mod tests {
                 RecorderMessage::SlotStart => panic!("unexpected slot start"),
             }
         }
-        assert_eq!(batch_boundaries, [(bank0.bank_id(), 1)]);
+        assert_eq!(
+            batch_boundaries,
+            [(bank0.bank_id(), 1), (bank0.bank_id(), num_records + 1)]
+        );
 
         // The block footer is the only marker. It is sent after the transaction entries and
         // before the tick, and carries the hash of the frozen bank.

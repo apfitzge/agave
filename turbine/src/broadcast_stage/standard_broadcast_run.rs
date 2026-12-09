@@ -2,7 +2,7 @@
 
 use {
     super::{
-        broadcast_utils::{self, BroadcastItem, ReceiveResults},
+        broadcast_utils::{self, ReceiveResults, ReceiveState},
         *,
     },
     crate::cluster_nodes::ClusterNodesCache,
@@ -40,7 +40,7 @@ pub struct StandardBroadcastRun {
     // can change after an UpdateParent marker.
     parent_for_double_merkle: Block,
     chained_merkle_root: Hash,
-    carryover_message: Option<WorkingBankMessage>,
+    receive_state: ReceiveState,
     double_merkle_leaves: Vec<Hash>,
     next_shred_index: u32,
     next_code_index: u32,
@@ -87,7 +87,7 @@ impl StandardBroadcastRun {
             },
             chained_merkle_root: Hash::default(),
             double_merkle_leaves: vec![],
-            carryover_message: None,
+            receive_state: ReceiveState::default(),
             next_shred_index: 0,
             next_code_index: 0,
             completed: true,
@@ -338,14 +338,10 @@ impl StandardBroadcastRun {
         process_stats: &mut ProcessShredsStats,
     ) -> Result<()> {
         let ReceiveResults {
-            item,
+            component,
             bank,
             last_tick_height,
         } = receive_results;
-        let component = match item {
-            BroadcastItem::SlotStart => None,
-            BroadcastItem::Component(component) => Some(component),
-        };
 
         if self.is_broadcast_blacklisted(bank.slot()) {
             return Ok(());
@@ -617,12 +613,14 @@ impl StandardBroadcastRun {
         receiver: &Receiver<WorkingBankMessage>,
         socket_sender: &Sender<(Arc<Vec<Shred>>, Option<BroadcastShredBatchInfo>)>,
         blockstore_sender: &Sender<(Arc<Vec<Shred>>, Option<BroadcastShredBatchInfo>)>,
+        record_sender: &RecordSender,
     ) -> Result<()> {
         let mut process_stats = ProcessShredsStats::default();
         let receive_results = broadcast_utils::recv_slot_components(
             receiver,
-            &mut self.carryover_message,
+            &mut self.receive_state,
             &mut process_stats,
+            Some(record_sender),
         )?;
         // TODO: Confirm that last chunk of coding shreds
         // will not be lost or delayed for too long.
@@ -802,7 +800,7 @@ mod test {
             &socket_sender,
             &blockstore_sender,
             ReceiveResults {
-                item: BroadcastItem::SlotStart,
+                component: None,
                 bank: bank.clone(),
                 last_tick_height: slot_start_tick_height,
             },
@@ -841,7 +839,7 @@ mod test {
             &socket_sender,
             &blockstore_sender,
             ReceiveResults {
-                item: BroadcastItem::SlotStart,
+                component: None,
                 bank: bank.clone(),
                 last_tick_height: bank.tick_height(),
             },
@@ -863,7 +861,7 @@ mod test {
             &socket_sender,
             &blockstore_sender,
             ReceiveResults {
-                item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+                component: Some(BlockComponent::EntryBatch(ticks.clone())),
                 bank: bank.clone(),
                 last_tick_height: slot_start_tick_height + 1,
             },
@@ -908,7 +906,7 @@ mod test {
         );
         let ticks = create_ticks(1, 0, genesis_config.hash());
         let receive_results = ReceiveResults {
-            item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+            component: Some(BlockComponent::EntryBatch(ticks.clone())),
             bank: bank.clone(),
             last_tick_height: bank.tick_height() + ticks.len() as u64,
         };
@@ -989,7 +987,7 @@ mod test {
         // Insert 1 less than the number of ticks needed to finish the slot
         let ticks0 = create_ticks(genesis_config.ticks_per_slot - 1, 0, genesis_config.hash());
         let receive_results = ReceiveResults {
-            item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks0.clone())),
+            component: Some(BlockComponent::EntryBatch(ticks0.clone())),
             bank: bank1.clone(),
             last_tick_height: bank1.tick_height() + ticks0.len() as u64,
         };
@@ -1070,7 +1068,7 @@ mod test {
             genesis_config.hash(),
         );
         let receive_results = ReceiveResults {
-            item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks1.clone())),
+            component: Some(BlockComponent::EntryBatch(ticks1.clone())),
             bank: bank2.clone(),
             last_tick_height: bank2.tick_height() + ticks1.len() as u64,
         };
@@ -1151,7 +1149,7 @@ mod test {
             let ticks = create_ticks(num_ticks, 0, genesis_config.hash());
             last_tick_height += ticks.len() as u64;
             let receive_results = ReceiveResults {
-                item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks)),
+                component: Some(BlockComponent::EntryBatch(ticks)),
                 bank: bank.clone(),
                 last_tick_height,
             };
@@ -1210,7 +1208,7 @@ mod test {
         // Insert complete slot of ticks needed to finish the slot
         let ticks = create_ticks(genesis_config.ticks_per_slot, 0, genesis_config.hash());
         let receive_results = ReceiveResults {
-            item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+            component: Some(BlockComponent::EntryBatch(ticks.clone())),
             bank: bank.clone(),
             last_tick_height: bank.tick_height() + ticks.len() as u64,
         };
@@ -1275,7 +1273,7 @@ mod test {
                 &ssend,
                 &bsend,
                 ReceiveResults {
-                    item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+                    component: Some(BlockComponent::EntryBatch(ticks.clone())),
                     bank: bank1.clone(),
                     last_tick_height: bank1.tick_height() + ticks.len() as u64,
                 },
@@ -1294,7 +1292,7 @@ mod test {
                 &ssend,
                 &bsend,
                 ReceiveResults {
-                    item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+                    component: Some(BlockComponent::EntryBatch(ticks.clone())),
                     bank: bank1.clone(),
                     last_tick_height: bank1.tick_height() + ticks.len() as u64,
                 },
@@ -1318,7 +1316,7 @@ mod test {
                 &ssend,
                 &bsend,
                 ReceiveResults {
-                    item: BroadcastItem::Component(BlockComponent::EntryBatch(ticks.clone())),
+                    component: Some(BlockComponent::EntryBatch(ticks.clone())),
                     bank: bank2,
                     last_tick_height: bank1.tick_height() + ticks.len() as u64,
                 },

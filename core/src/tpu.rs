@@ -212,6 +212,7 @@ impl Tpu {
             Some(scheduler_priority_floor.clone()),
         );
 
+        let record_sender = transaction_recorder.record_sender.clone();
         let banking_stage = BankingStage::new_num_threads(
             block_production_method,
             poh_recorder.clone(),
@@ -281,6 +282,7 @@ impl Tpu {
             shred_version,
             turbine_xdp_sender,
             votor_event_sender,
+            record_sender,
         );
 
         let mut key_notifiers = key_notifiers.write().unwrap();

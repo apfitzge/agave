@@ -1198,10 +1198,20 @@ fn shutdown_and_drain_record_receiver(
     ctx: &mut LeaderContext,
     mut accumulated_txs: Option<&mut Vec<VersionedTransaction>>,
 ) -> Result<(), PohRecorderError> {
+    let intake_was_open = !ctx.record_receiver.is_shutdown();
     ctx.record_receiver.shutdown();
 
     for message in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {
         record_ordered_message(&ctx.poh_recorder, message, accumulated_txs.as_deref_mut())?;
+    }
+
+    if intake_was_open {
+        let mut poh_recorder = ctx.poh_recorder.write().unwrap();
+        let bank_id = poh_recorder
+            .bank()
+            .ok_or(PohRecorderError::MaxHeightReached)?
+            .bank_id();
+        poh_recorder.send_end_batch(bank_id)?;
     }
 
     Ok(())
@@ -1213,14 +1223,16 @@ fn record_ordered_message(
     accumulated_txs: Option<&mut Vec<VersionedTransaction>>,
 ) -> Result<(), PohRecorderError> {
     match message {
-        OrderedMessage::Record { record, .. } => {
+        OrderedMessage::Record { record, ends_batch } => {
             if let Some(accumulated_txs) = accumulated_txs {
                 accumulated_txs.extend(record.transactions.iter().cloned());
             }
-            poh_recorder
-                .write()
-                .unwrap()
-                .record(record.bank_id, record.mixin, record.transactions)
+            let mut poh_recorder = poh_recorder.write().unwrap();
+            poh_recorder.record(record.bank_id, record.mixin, record.transactions)?;
+            if ends_batch {
+                poh_recorder.send_end_batch(record.bank_id)?;
+            }
+            Ok(())
         }
         OrderedMessage::EndBatch { bank_id } => {
             poh_recorder.write().unwrap().send_end_batch(bank_id)
