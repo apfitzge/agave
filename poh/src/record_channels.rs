@@ -122,7 +122,7 @@ impl RecordSender {
             BankIdAllowedInsertions::allowed_insertions(current_bank_id_allowed_insertions),
         );
 
-        if bank_id == EncodedBankId::DISABLED {
+        if BankIdAllowedInsertions::is_shutdown(current_bank_id_allowed_insertions) {
             return Err(RecordSenderError::Shutdown);
         }
         if bank_id != EncodedBankId::new(record_bank_id) {
@@ -215,8 +215,9 @@ impl RecordReceiver {
 
     /// Check if the channel is shutdown.
     pub fn is_shutdown(&self) -> bool {
-        BankIdAllowedInsertions::bank_id(self.bank_id_allowed_insertions.0.load(Ordering::Acquire))
-            == EncodedBankId::DISABLED
+        BankIdAllowedInsertions::is_shutdown(
+            self.bank_id_allowed_insertions.0.load(Ordering::Acquire),
+        )
     }
 
     /// Re-enable the channel after a shutdown.
@@ -390,16 +391,14 @@ impl RecordBuffer {
     }
 }
 
-/// The bank_id field of [`BankIdAllowedInsertions`]: a [`BankId`], or
-/// [`Self::DISABLED`] while shutdown.
+/// The bank ID field of [`BankIdAllowedInsertions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EncodedBankId(u64);
 
 impl EncodedBankId {
-    const BITS: u64 = BankIdAllowedInsertions::NUM_BITS - BankIdAllowedInsertions::BANK_ID_SHIFT;
-
-    const DISABLED: Self = Self((1 << Self::BITS) - 1);
-    const MAX: Self = Self(Self::DISABLED.0 - 1);
+    const BITS: u64 =
+        BankIdAllowedInsertions::SHUTDOWN_SHIFT - BankIdAllowedInsertions::BANK_ID_SHIFT;
+    const MAX: Self = Self((1 << Self::BITS) - 1);
 
     fn new(bank_id: BankId) -> Self {
         let bank_id = u64::from(bank_id);
@@ -411,12 +410,11 @@ impl EncodedBankId {
 /// Packed bank ID, next reservation sequence, and available channel credits.
 ///
 /// ```text
-/// [ bank_id           | next_sequence  | allowed_insertions ]
-/// [ bits 63..=20 (44) | 19..=10 (10)   | 9..=0 (10)         ]
+/// [ shutdown | bank_id        | next_sequence | allowed_insertions ]
+/// [ 63 (1)   | 62..=20 (43)    | 19..=10 (10)   | 9..=0 (10)         ]
 /// ```
 ///
-/// The all-ones bank ID (`2^44 - 1`) marks shutdown. The maximum live bank ID
-/// is `2^44 - 2`. The sequence wraps after 1024 reservations.
+/// The maximum bank ID is `2^43 - 1`. The sequence wraps after 1024 reservations.
 ///
 /// Each [`Record`] is a separate hash in the PoH stream, so the number of allowed
 /// insertions guarantees enough space for every record that is sent.
@@ -430,7 +428,6 @@ impl EncodedBankId {
 struct BankIdAllowedInsertions(Arc<AtomicU64>);
 
 impl BankIdAllowedInsertions {
-    const NUM_BITS: u64 = 64;
     /// Number of bits used to track allowed insertions.
     const ALLOWED_INSERTIONS_BITS: u64 = 10;
 
@@ -440,23 +437,25 @@ impl BankIdAllowedInsertions {
     const SEQUENCE_SHIFT: u64 = Self::ALLOWED_INSERTIONS_BITS;
     const BANK_ID_SHIFT: u64 = Self::SEQUENCE_SHIFT + Self::SEQUENCE_BITS;
 
-    const SHUTDOWN: u64 =
-        Self::encoded_value(EncodedBankId::DISABLED, Self::MAX_ALLOWED_INSERTIONS, 0);
+    const SHUTDOWN_SHIFT: u64 = 63;
+    const SHUTDOWN: u64 = 1 << Self::SHUTDOWN_SHIFT;
 
     /// Create a new `BankIdAllowedInsertions` with state consistent with a
     /// shutdown state:
-    /// - bank_id = `EncodedBankId::DISABLED`
-    /// - allowed_insertions = the full channel capacity
+    /// all credits are available and the shutdown bit is set.
     fn new_shutdown() -> Self {
-        Self(Arc::new(AtomicU64::new(Self::SHUTDOWN)))
+        Self(Arc::new(AtomicU64::new(
+            Self::SHUTDOWN | Self::MAX_ALLOWED_INSERTIONS,
+        )))
     }
 
     /// Disable new reservations while preserving existing reservations.
     fn shutdown(&self) {
-        self.0.fetch_or(
-            EncodedBankId::DISABLED.0 << Self::BANK_ID_SHIFT,
-            Ordering::AcqRel,
-        );
+        self.0.fetch_or(Self::SHUTDOWN, Ordering::AcqRel);
+    }
+
+    fn is_shutdown(value: u64) -> bool {
+        value & Self::SHUTDOWN != 0
     }
 
     const fn encoded_value(bank_id: EncodedBankId, allowed_insertions: u64, sequence: u64) -> u64 {
@@ -465,9 +464,8 @@ impl BankIdAllowedInsertions {
         (bank_id.0 << Self::BANK_ID_SHIFT) | (sequence << Self::SEQUENCE_SHIFT) | allowed_insertions
     }
 
-    /// The current bank_id, or [`EncodedBankId::DISABLED`] if shutdown.
     fn bank_id(value: u64) -> EncodedBankId {
-        EncodedBankId(value >> Self::BANK_ID_SHIFT)
+        EncodedBankId((value & !Self::SHUTDOWN) >> Self::BANK_ID_SHIFT)
     }
 
     fn sequence(value: u64) -> u64 {
