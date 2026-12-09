@@ -600,7 +600,9 @@ mod tests {
         },
         solana_nonce::{self as nonce, state::DurableNonce},
         solana_nonce_account::verify_nonce_account,
-        solana_poh::record_channels::{RecordBuffer, RecordReceiver, record_channels},
+        solana_poh::record_channels::{
+            OrderedMessage, RecordBuffer, RecordReceiver, record_channels,
+        },
         solana_pubkey::Pubkey,
         solana_runtime::{
             bank_forks::BankForks,
@@ -813,11 +815,12 @@ mod tests {
         // When poh is near end of slot, it will be shutdown.
         record_receiver.shutdown();
 
-        let record = RecordBuffer::default()
+        let Some(OrderedMessage::Record { record, .. }) = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
             .next()
-            .unwrap()
-            .record;
+        else {
+            panic!("expected a record");
+        };
         assert_eq!(record.bank_id, bank.bank_id());
         assert_eq!(record.transactions.len(), 1);
         assert_eq!(

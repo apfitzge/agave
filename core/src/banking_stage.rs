@@ -650,7 +650,7 @@ mod tests {
         },
         solana_poh::{
             poh_recorder::{PohRecorderError, WorkingBankMessage},
-            record_channels::{RecordBuffer, RecordReceiver, record_channels},
+            record_channels::{OrderedMessage, RecordBuffer, RecordReceiver, record_channels},
             transaction_recorder::RecordTransactionsSummary,
         },
         solana_pubkey::Pubkey,
@@ -847,13 +847,15 @@ mod tests {
         // BlockCreationLoop owns this handoff in production. Drain it synchronously here so the
         // test exercises the same Record -> Entry conversion without recreating PohService.
         record_receiver.shutdown();
-        let records: Vec<_> = RecordBuffer::default()
+        let messages: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
-            .map(|ordered| ordered.record)
             .collect();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].transactions.len(), 1);
-        for record in records {
+        assert_eq!(messages.len(), 1);
+        for message in messages {
+            let OrderedMessage::Record { record, .. } = message else {
+                panic!("expected a record");
+            };
+            assert_eq!(record.transactions.len(), 1);
             poh_recorder
                 .write()
                 .unwrap()
@@ -959,13 +961,15 @@ mod tests {
         banking_stage.join().unwrap();
 
         record_receiver.shutdown();
-        let records: Vec<_> = RecordBuffer::default()
+        let messages: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
-            .map(|ordered| ordered.record)
             .collect();
-        assert_eq!(records.len(), 2);
-        assert!(records.iter().all(|record| record.transactions.len() == 1));
-        for record in records {
+        assert_eq!(messages.len(), 2);
+        for message in messages {
+            let OrderedMessage::Record { record, .. } = message else {
+                panic!("expected a record");
+            };
+            assert_eq!(record.transactions.len(), 1);
             poh_recorder
                 .write()
                 .unwrap()
@@ -1028,10 +1032,11 @@ mod tests {
         let summary = recorder.record_transactions(bank.bank_id(), txs.clone(), entry_bytes);
         assert!(summary.result.is_ok());
         let arrival = record_receiver.inner().try_recv().unwrap();
-        let record = RecordBuffer::default()
-            .receive(&record_receiver, arrival)
-            .unwrap()
-            .record;
+        let Some(OrderedMessage::Record { record, .. }) =
+            RecordBuffer::default().receive(&record_receiver, arrival)
+        else {
+            panic!("expected a record");
+        };
         assert_eq!(record.transactions, txs.clone());
         assert!(record_receiver.inner().try_recv().is_err());
 

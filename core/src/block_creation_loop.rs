@@ -35,7 +35,7 @@ use {
     solana_perf::packet::{BytesPacket, Meta, PacketBatch, bytes::Bytes},
     solana_poh::{
         poh_recorder::{GRACE_TICKS_FACTOR, MAX_GRACE_SLOTS, PohRecorder, PohRecorderError},
-        record_channels::{OrderedRecord, RecordBuffer, RecordReceiver},
+        record_channels::{OrderedMessage, RecordBuffer, RecordReceiver},
     },
     solana_pubkey::Pubkey,
     solana_rpc::{rpc_subscriptions::RpcSubscriptions, slot_status_notifier::SlotStatusNotifier},
@@ -835,7 +835,7 @@ fn record_and_complete_block(
 
         // Workers can publish out of reservation order. The buffer restores
         // that order before entries are recorded in PoH.
-        let ordered_record = match received {
+        let ordered_message = match received {
             Ok(Some(arrival)) => ctx.record_buffer.receive(&ctx.record_receiver, arrival),
             Ok(None) => ctx.record_buffer.take_ready(&ctx.record_receiver),
             Err(_) => Some(
@@ -844,15 +844,11 @@ fn record_and_complete_block(
                     .ok_or(PohRecorderError::ChannelDisconnected)?,
             ),
         };
-        if let Some(OrderedRecord { record, .. }) = ordered_record {
-            if optimistic_parent.is_some() {
-                accumulated_txs.extend(record.transactions.iter().cloned());
-            }
-
-            ctx.poh_recorder.write().unwrap().record(
-                record.bank_id,
-                record.mixin,
-                record.transactions,
+        if let Some(message) = ordered_message {
+            record_ordered_message(
+                &ctx.poh_recorder,
+                message,
+                optimistic_parent.is_some().then_some(&mut accumulated_txs),
             )?;
         }
     };
@@ -1204,20 +1200,32 @@ fn shutdown_and_drain_record_receiver(
 ) -> Result<(), PohRecorderError> {
     ctx.record_receiver.shutdown();
 
-    for OrderedRecord { record, .. } in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver)
-    {
-        if let Some(accumulated_txs) = accumulated_txs.as_deref_mut() {
-            accumulated_txs.extend(record.transactions.iter().cloned());
-        }
-
-        ctx.poh_recorder.write().unwrap().record(
-            record.bank_id,
-            record.mixin,
-            record.transactions,
-        )?;
+    for message in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {
+        record_ordered_message(&ctx.poh_recorder, message, accumulated_txs.as_deref_mut())?;
     }
 
     Ok(())
+}
+
+fn record_ordered_message(
+    poh_recorder: &RwLock<PohRecorder>,
+    message: OrderedMessage,
+    accumulated_txs: Option<&mut Vec<VersionedTransaction>>,
+) -> Result<(), PohRecorderError> {
+    match message {
+        OrderedMessage::Record { record, .. } => {
+            if let Some(accumulated_txs) = accumulated_txs {
+                accumulated_txs.extend(record.transactions.iter().cloned());
+            }
+            poh_recorder
+                .write()
+                .unwrap()
+                .record(record.bank_id, record.mixin, record.transactions)
+        }
+        OrderedMessage::EndBatch { bank_id } => {
+            poh_recorder.write().unwrap().send_end_batch(bank_id)
+        }
+    }
 }
 
 /// Returns the time remaining until timeout.

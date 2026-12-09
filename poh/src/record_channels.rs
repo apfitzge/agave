@@ -86,7 +86,7 @@ pub struct RecordSender {
     /// Senders taking a reservation snapshot or publishing a reserved record.
     active_senders: Arc<AtomicU64>,
     bank_id_allowed_insertions: Arc<BankIdAllowedInsertions>,
-    sender: Sender<ReservedRecord>,
+    sender: Sender<ReservedMessage>,
     transaction_indexes: Option<Arc<Mutex<usize>>>,
 }
 
@@ -107,10 +107,9 @@ impl RecordSender {
                 continue;
             };
 
-            self.publish(ReservedRecord {
+            self.publish(ReservedMessage {
                 sequence,
-                record,
-                ends_batch,
+                message: OrderedMessage::Record { record, ends_batch },
             })?;
             return Ok(transaction_indexes.map(|mut transaction_indexes| {
                 let transaction_starting_index = *transaction_indexes;
@@ -120,17 +119,44 @@ impl RecordSender {
         }
     }
 
-    /// Reserve one channel slot and return its sequence and batch boundary. A failed CAS returns
-    /// `Ok(None)` so the caller can retry after releasing the optional transaction-index lock.
+    /// Request a batch boundary in reservation order, consuming one queue credit.
+    pub fn try_end_batch(&self, bank_id: BankId) -> Result<(), RecordSenderError> {
+        loop {
+            if let Some((sequence, _)) = self.reserve_with(bank_id, |current| {
+                BankIdAllowedInsertions::next_reservation(
+                    current,
+                    BankIdAllowedInsertions::fec_sets_charged(current),
+                    0,
+                )
+            })? {
+                return self.publish(ReservedMessage {
+                    sequence,
+                    message: OrderedMessage::EndBatch { bank_id },
+                });
+            }
+        }
+    }
+
     fn reserve(
         &self,
         record_bank_id: BankId,
         entry_bytes: u64,
     ) -> Result<Option<(u64, bool)>, RecordSenderError> {
+        self.reserve_with(record_bank_id, |current| {
+            BankIdAllowedInsertions::after_reservation(current, entry_bytes)
+        })
+    }
+
+    /// A failed CAS returns `Ok(None)` so the caller can retry.
+    fn reserve_with(
+        &self,
+        bank_id: BankId,
+        update: impl FnOnce(u64) -> u64,
+    ) -> Result<Option<(u64, bool)>, RecordSenderError> {
         // Pin before reading either atomic. A successful reservation keeps its pin through publish.
         let active = self.active_senders.fetch_add(1, Ordering::AcqRel);
         let result = if active & RESERVATIONS_BLOCKED == 0 {
-            self.reserve_pinned(record_bank_id, entry_bytes)
+            self.reserve_pinned(bank_id, update)
         } else {
             Err(RecordSenderError::Shutdown)
         };
@@ -142,8 +168,8 @@ impl RecordSender {
 
     fn reserve_pinned(
         &self,
-        record_bank_id: BankId,
-        entry_bytes: u64,
+        bank_id: BankId,
+        update: impl FnOnce(u64) -> u64,
     ) -> Result<Option<(u64, bool)>, RecordSenderError> {
         let current = self
             .bank_id_allowed_insertions
@@ -157,7 +183,7 @@ impl RecordSender {
             .bank_id_allowed_insertions
             .bank_id
             .load(Ordering::Acquire)
-            != u64::from(record_bank_id)
+            != u64::from(bank_id)
         {
             return Err(RecordSenderError::InactiveBankId);
         }
@@ -168,7 +194,7 @@ impl RecordSender {
         }
 
         let sequence = BankIdAllowedInsertions::sequence(current);
-        let next = BankIdAllowedInsertions::after_reservation(current, entry_bytes);
+        let next = update(current);
 
         if self
             .bank_id_allowed_insertions
@@ -185,8 +211,8 @@ impl RecordSender {
         )))
     }
 
-    fn publish(&self, record: ReservedRecord) -> Result<(), RecordSenderError> {
-        match self.sender.try_send(record) {
+    fn publish(&self, message: ReservedMessage) -> Result<(), RecordSenderError> {
+        match self.sender.try_send(message) {
             Ok(_) => {
                 self.active_senders.fetch_sub(1, Ordering::AcqRel);
                 Ok(())
@@ -200,14 +226,13 @@ impl RecordSender {
     }
 }
 
-/// An arrival that must return its reserved capacity before yielding a record.
+/// An arrival that must return its reserved capacity before yielding a message.
 ///
 /// Intentionally opaque. Keep the payload private so callers must go through
-/// [`RecordBuffer`] to return the capacity credit before using the record.
-pub struct ReservedRecord {
+/// [`RecordBuffer`] to return the capacity credit before using the message.
+pub struct ReservedMessage {
     sequence: u64,
-    record: Record,
-    ends_batch: bool,
+    message: OrderedMessage,
 }
 
 /// A receiver for receiving [`Record`]s in the block creation loop.
@@ -221,7 +246,7 @@ pub struct RecordReceiver {
     /// Shared active bank ID and packed reservation state.
     bank_id_allowed_insertions: Arc<BankIdAllowedInsertions>,
     /// Bounded channel carrying reserved records.
-    receiver: Receiver<ReservedRecord>,
+    receiver: Receiver<ReservedMessage>,
     /// Optional monotonic transaction index shared with senders.
     transaction_indexes: Option<Arc<Mutex<usize>>>,
 }
@@ -229,7 +254,7 @@ pub struct RecordReceiver {
 impl RecordReceiver {
     /// Returns a reference to the inner receiver for use in `select!` macros.
     /// Pass the arrival to [`RecordBuffer::receive`] for delivery in reservation order.
-    pub fn inner(&self) -> &Receiver<ReservedRecord> {
+    pub fn inner(&self) -> &Receiver<ReservedMessage> {
         &self.receiver
     }
 
@@ -310,7 +335,7 @@ impl RecordReceiver {
     /// If a sender has already reserved capacity for this bank, do not report
     /// `Empty` until that sender either enqueues its record or fails. The block creation loop uses
     /// this to avoid completing a block before processing a record that was already admitted.
-    fn try_recv(&self) -> Result<ReservedRecord, TryRecvError> {
+    fn try_recv(&self) -> Result<ReservedMessage, TryRecvError> {
         loop {
             match self.receiver.try_recv() {
                 Ok(record) => return Ok(record),
@@ -340,15 +365,15 @@ impl RecordReceiver {
     }
 }
 
-/// A record delivered in reservation order with its sender-selected batch boundary.
-pub struct OrderedRecord {
-    pub record: Record,
-    pub ends_batch: bool,
+/// A message delivered in reservation order.
+pub enum OrderedMessage {
+    Record { record: Record, ends_batch: bool },
+    EndBatch { bank_id: BankId },
 }
 
 /// Delivers reserved records to block creation in reservation order.
 pub struct RecordBuffer {
-    pending: Box<[Option<OrderedRecord>]>,
+    pending: Box<[Option<OrderedMessage>]>,
     next_sequence: u64,
 }
 
@@ -378,26 +403,21 @@ impl RecordBuffer {
     pub fn receive(
         &mut self,
         receiver: &RecordReceiver,
-        ReservedRecord {
-            sequence,
-            record,
-            ends_batch,
-        }: ReservedRecord,
-    ) -> Option<OrderedRecord> {
-        let ordered = OrderedRecord { record, ends_batch };
+        ReservedMessage { sequence, message }: ReservedMessage,
+    ) -> Option<OrderedMessage> {
         if sequence == self.next_sequence {
             self.advance(receiver);
-            return Some(ordered);
+            return Some(message);
         }
 
         let pending = &mut self.pending[sequence as usize];
         assert!(pending.is_none());
-        *pending = Some(ordered);
+        *pending = Some(message);
         self.take_ready(receiver)
     }
 
     /// Deliver the next buffered record and return its capacity credit.
-    pub fn take_ready(&mut self, receiver: &RecordReceiver) -> Option<OrderedRecord> {
+    pub fn take_ready(&mut self, receiver: &RecordReceiver) -> Option<OrderedMessage> {
         let record = self.pending[self.next_sequence as usize].take()?;
         self.advance(receiver);
         Some(record)
@@ -416,7 +436,7 @@ impl RecordBuffer {
     pub fn drain_after_shutdown<'a>(
         &'a mut self,
         receiver: &'a RecordReceiver,
-    ) -> impl Iterator<Item = OrderedRecord> + 'a {
+    ) -> impl Iterator<Item = OrderedMessage> + 'a {
         core::iter::from_fn(|| match self.try_recv(receiver) {
             Ok(record) => Some(record),
             Err(_) => {
@@ -429,7 +449,7 @@ impl RecordBuffer {
         })
     }
 
-    fn try_recv(&mut self, receiver: &RecordReceiver) -> Result<OrderedRecord, TryRecvError> {
+    fn try_recv(&mut self, receiver: &RecordReceiver) -> Result<OrderedMessage, TryRecvError> {
         if let Some(record) = self.take_ready(receiver) {
             return Ok(record);
         }
@@ -510,6 +530,10 @@ impl BankIdAllowedInsertions {
         let fec_sets_charged = Self::fec_sets_charged(current)
             .wrapping_add(additional_fec_sets)
             .min(Self::FEC_SETS_MASK);
+        Self::next_reservation(current, fec_sets_charged, next_fec_fullness)
+    }
+
+    fn next_reservation(current: u64, fec_sets_charged: u64, next_fec_fullness: u64) -> u64 {
         Self::encoded_value(
             Self::allowed_insertions(current).wrapping_sub(1),
             Self::next_sequence(Self::sequence(current)),
@@ -635,6 +659,10 @@ mod tests {
             sender.try_send(test_record(BankId::new(1), 1)),
             Err(RecordSenderError::Full)
         ));
+        assert!(matches!(
+            sender.try_end_batch(BankId::new(1)),
+            Err(RecordSenderError::Full)
+        ));
 
         let arrival = receiver.inner().try_recv().unwrap();
         assert!(matches!(
@@ -642,14 +670,11 @@ mod tests {
             Err(RecordSenderError::Full)
         ));
         let mut record_buffer = RecordBuffer::default();
-        assert_eq!(
+        assert!(matches!(
             record_buffer
-                .receive(&receiver, arrival)
-                .unwrap()
-                .record
-                .bank_id,
-            BankId::new(1)
-        );
+                .receive(&receiver, arrival),
+            Some(OrderedMessage::Record { record, .. }) if record.bank_id == BankId::new(1)
+        ));
         for _ in 1..BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS {
             assert!(record_buffer.try_recv(&receiver).is_ok());
         }
@@ -677,10 +702,10 @@ mod tests {
                 arrival.sequence,
                 (sequence - 1) & BankIdAllowedInsertions::SEQUENCE_MASK,
             );
-            assert_eq!(
-                buffer.receive(&receiver, arrival).unwrap().record.bank_id,
-                bank_id
-            );
+            assert!(matches!(
+                buffer.receive(&receiver, arrival),
+                Some(OrderedMessage::Record { record, .. }) if record.bank_id == bank_id
+            ));
             let state = packed.load(Ordering::Acquire);
             assert_eq!(
                 BankIdAllowedInsertions::sequence(state),
@@ -742,7 +767,10 @@ mod tests {
         let first = buffer.receive(&receiver, first).unwrap();
         let ends_batch: Vec<_> = std::iter::once(first)
             .chain(buffer.drain_after_shutdown(&receiver))
-            .map(|ordered| ordered.ends_batch)
+            .map(|message| match message {
+                OrderedMessage::Record { ends_batch, .. } => ends_batch,
+                OrderedMessage::EndBatch { .. } => panic!("unexpected standalone EndBatch"),
+            })
             .collect();
         assert_eq!(ends_batch, [false, true, false, false, true, false]);
         let state = packed.load(Ordering::Acquire);
@@ -759,6 +787,47 @@ mod tests {
         let state = packed.load(Ordering::Acquire);
         assert_eq!(BankIdAllowedInsertions::fec_sets_charged(state), 0);
         assert_eq!(BankIdAllowedInsertions::fec_fullness(state), 0);
+    }
+
+    #[test]
+    fn test_end_batch_is_ordered_after_unpublished_records() {
+        let (sender, mut receiver) = record_channels(false);
+        let bank_id = BankId::FIRST;
+        receiver.restart(bank_id);
+
+        let (sequence, ends_batch) = sender.reserve(bank_id, TEST_ENTRY_BYTES).unwrap().unwrap();
+        sender.try_end_batch(bank_id).unwrap();
+        let mut buffer = RecordBuffer::default();
+        let boundary = receiver.inner().try_recv().unwrap();
+        assert!(buffer.receive(&receiver, boundary).is_none());
+
+        sender.try_send(test_record(bank_id, 2)).unwrap();
+        sender
+            .publish(ReservedMessage {
+                sequence,
+                message: OrderedMessage::Record {
+                    record: test_record(bank_id, 1),
+                    ends_batch,
+                },
+            })
+            .unwrap();
+
+        let packed = sender
+            .bank_id_allowed_insertions
+            .packed
+            .load(Ordering::Acquire);
+        assert_eq!(BankIdAllowedInsertions::fec_sets_charged(packed), 2);
+        assert_eq!(
+            BankIdAllowedInsertions::fec_fullness(packed),
+            TEST_ENTRY_BYTES + ENTRY_BATCH_PREFIX_BYTES
+        );
+        receiver.shutdown();
+        let messages: Vec<_> = buffer.drain_after_shutdown(&receiver).collect();
+        assert!(matches!(
+            messages.as_slice(),
+            [OrderedMessage::Record { record: first, .. }, OrderedMessage::EndBatch { bank_id: marker_bank_id }, OrderedMessage::Record { record: second, .. }]
+                if first.transactions.len() == 1 && *marker_bank_id == bank_id && second.transactions.len() == 2
+        ));
     }
 
     #[test]
@@ -789,18 +858,27 @@ mod tests {
         receiver.shutdown();
         assert!(!receiver.is_shutdown_and_drained());
         sender
-            .publish(ReservedRecord {
+            .publish(ReservedMessage {
                 sequence,
-                record: test_record(bank_id, 1),
-                ends_batch,
+                message: OrderedMessage::Record {
+                    record: test_record(bank_id, 1),
+                    ends_batch,
+                },
             })
             .unwrap();
 
         let mut drained = buffer.drain_after_shutdown(&receiver);
-        assert_eq!(drained.next().unwrap().record.transactions.len(), 1);
-        let remaining = drained.inspect(|ordered| assert_eq!(ordered.record.transactions.len(), 2));
+        assert!(matches!(
+            drained.next(),
+            Some(OrderedMessage::Record { record, .. }) if record.transactions.len() == 1
+        ));
         assert_eq!(
-            remaining.count() as u64,
+            drained
+                .inspect(|message| assert!(matches!(
+                    message,
+                    OrderedMessage::Record { record, .. } if record.transactions.len() == 2
+                )))
+                .count() as u64,
             BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS - 1
         );
         assert!(receiver.is_shutdown_and_drained());
@@ -956,7 +1034,10 @@ mod shuttle_tests {
                         receiver.restart(current_bank_id);
                     }
 
-                    if let Ok(OrderedRecord { record, .. }) = record_buffer.try_recv(&receiver) {
+                    if let Ok(message) = record_buffer.try_recv(&receiver) {
+                        let OrderedMessage::Record { record, .. } = message else {
+                            panic!("expected a record");
+                        };
                         assert!(record.bank_id == current_bank_id, "bank_id mismatch!");
                         receives += 1;
                         receiver.shutdown();
@@ -1010,10 +1091,12 @@ mod shuttle_tests {
                     .unwrap();
                 shuttle::thread::spawn(move || {
                     sender
-                        .publish(ReservedRecord {
+                        .publish(ReservedMessage {
                             sequence,
-                            record: test_record(BankId::FIRST, 1),
-                            ends_batch,
+                            message: OrderedMessage::Record {
+                                record: test_record(BankId::FIRST, 1),
+                                ends_batch,
+                            },
                         })
                         .unwrap();
                 });
@@ -1022,8 +1105,10 @@ mod shuttle_tests {
                 let records: Vec<_> = RecordBuffer::default()
                     .drain_after_shutdown(&receiver)
                     .collect();
-                assert_eq!(records.len(), 1);
-                assert_eq!(records[0].record.bank_id, BankId::new(0));
+                assert!(matches!(
+                    records.as_slice(),
+                    [OrderedMessage::Record { record, .. }] if record.bank_id == BankId::new(0)
+                ));
                 assert!(receiver.is_shutdown_and_drained());
             },
             NUM_TEST_RUNS,
