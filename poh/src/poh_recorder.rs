@@ -358,6 +358,18 @@ impl PohRecorder {
         self.send_recorder_message(RecorderMessage::Marker(marker))
     }
 
+    /// Close the entry batch for the active bank.
+    pub fn send_end_batch(&mut self, bank_id: BankId) -> Result<()> {
+        if !self
+            .working_bank
+            .as_ref()
+            .is_some_and(|bank| bank.bank.bank_id() == bank_id)
+        {
+            return Err(PohRecorderError::MaxHeightReached);
+        }
+        self.send_recorder_message(RecorderMessage::EndBatch)
+    }
+
     fn send_recorder_message(&mut self, message: RecorderMessage) -> Result<()> {
         let tick_height = self.tick_height();
         let working_bank = self
@@ -1328,11 +1340,18 @@ mod tests {
 
         // Record a few transaction entries, then finish the block with its single tick.
         let num_records = 3;
-        for _ in 0..num_records {
+        for index in 0..num_records {
             let txs: Vec<VersionedTransaction> = vec![test_tx().into()];
             poh_recorder
                 .record(bank0.bank_id(), entry::hash_transactions(&txs), txs)
                 .unwrap();
+            if index == 0 {
+                assert!(matches!(
+                    poh_recorder.send_end_batch(BankId::new(u64::MAX)),
+                    Err(PohRecorderError::MaxHeightReached)
+                ));
+                poh_recorder.send_end_batch(bank0.bank_id()).unwrap();
+            }
         }
         complete_alpenglow_block(&mut poh_recorder, &bank0);
         assert!(!poh_recorder.has_bank());
@@ -1340,14 +1359,16 @@ mod tests {
         // Collect what was sent to broadcast. For each marker, note how many entries preceded it.
         let mut entries = vec![];
         let mut markers = vec![];
-        while let Ok((_bank, (message, _tick_height))) = entry_receiver.try_recv() {
+        let mut batch_boundaries = vec![];
+        while let Ok((bank, (message, _tick_height))) = entry_receiver.try_recv() {
             match message {
                 RecorderMessage::Entry(entry) => entries.push(entry),
                 RecorderMessage::Marker(marker) => markers.push((entries.len(), marker)),
-                RecorderMessage::EndBatch => {}
+                RecorderMessage::EndBatch => batch_boundaries.push((bank.bank_id(), entries.len())),
                 RecorderMessage::SlotStart => panic!("unexpected slot start"),
             }
         }
+        assert_eq!(batch_boundaries, [(bank0.bank_id(), 1)]);
 
         // The block footer is the only marker. It is sent after the transaction entries and
         // before the tick, and carries the hash of the frozen bank.
