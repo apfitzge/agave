@@ -92,7 +92,9 @@ impl TpuEntryNotifier {
         let (bank, (message, tick_height)) = entry_receiver.recv_timeout(Duration::from_secs(1))?;
         let slot = bank.slot();
         let bank_id = bank.bank_id();
-        if slot != *current_slot || bank_id != *current_bank_id {
+        if (slot != *current_slot || bank_id != *current_bank_id)
+            && !matches!(&message, RecorderMessage::EndBatch)
+        {
             *current_index = 0;
             *current_transaction_index = 0;
             *current_slot = slot;
@@ -101,7 +103,7 @@ impl TpuEntryNotifier {
         let index = *current_index;
 
         match &message {
-            RecorderMessage::SlotStart => {}
+            RecorderMessage::SlotStart | RecorderMessage::EndBatch => {}
             RecorderMessage::Entry(entry) => {
                 let entry_summary = EntrySummary {
                     num_hashes: entry.num_hashes,

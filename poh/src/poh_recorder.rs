@@ -1344,6 +1344,7 @@ mod tests {
             match message {
                 RecorderMessage::Entry(entry) => entries.push(entry),
                 RecorderMessage::Marker(marker) => markers.push((entries.len(), marker)),
+                RecorderMessage::EndBatch => {}
                 RecorderMessage::SlotStart => panic!("unexpected slot start"),
             }
         }

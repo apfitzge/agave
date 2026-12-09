@@ -141,6 +141,7 @@ fn recv_slot_components_maybe_empty(
         RecorderMessage::Entry(entry) => {
             vec![entry]
         }
+        RecorderMessage::EndBatch => return Ok(None),
     };
 
     let mut serialized_batch_byte_count = serialized_size(&entries)?;
@@ -155,7 +156,7 @@ fn recv_slot_components_maybe_empty(
     // 1. We ticked through the entire slot.
     // 2. We hit the timeout.
     // 3. We're over the max data target.
-    // 4. We hit a block marker.
+    // 4. We hit a block marker or EndBatch.
     // 5. We're "close enough" to tightly packing erasure batches.
     let mut coalesce_start = Instant::now();
     while keep_coalescing_entries(
@@ -173,7 +174,7 @@ fn recv_slot_components_maybe_empty(
         };
         // If the bank changed, that implies the previous slot was interrupted and we do not have to
         // broadcast its entries.
-        if try_bank.slot() != bank.slot() {
+        if try_bank.slot() != bank.slot() && !matches!(&message, RecorderMessage::EndBatch) {
             warn!("Broadcast for slot: {} interrupted", bank.slot());
             entries.clear();
             serialized_batch_byte_count = 8; // Vec len
@@ -185,6 +186,11 @@ fn recv_slot_components_maybe_empty(
         }
 
         match message {
+            RecorderMessage::EndBatch => {
+                if try_bank.bank_id() == bank.bank_id() {
+                    break;
+                }
+            }
             message @ (RecorderMessage::SlotStart | RecorderMessage::Marker(_)) => {
                 // Control signals and block markers form component boundaries.
                 // Save this item for next time and stop coalescing.
@@ -451,6 +457,43 @@ mod tests {
         assert_eq!(bank_slot, bank2.slot());
         assert_eq!(last_tick_height, expected_last_height);
         assert_eq!(res_entries, vec![last_entry]);
+    }
+
+    #[test]
+    fn test_end_batch_flushes_only_entries_for_its_bank() {
+        let (genesis_config, bank0, _bank_forks, tx) = setup_test();
+        let bank1 = Arc::new(Bank::new_from_parent(
+            bank0.clone(),
+            SlotLeader::default(),
+            1,
+        ));
+        let (s, r) = bounded(8);
+        let first = Entry::new(&genesis_config.hash(), 1, vec![tx.clone()]);
+        let second = Entry::new(&first.hash, 1, vec![tx]);
+        for (bank, message, tick_height) in [
+            (bank1.clone(), RecorderMessage::EndBatch, 0),
+            (bank1.clone(), RecorderMessage::Entry(first.clone()), 1),
+            (bank0, RecorderMessage::EndBatch, 0),
+            (bank1.clone(), RecorderMessage::EndBatch, 2),
+            (bank1.clone(), RecorderMessage::Entry(second.clone()), 2),
+            (bank1.clone(), RecorderMessage::EndBatch, 2),
+        ] {
+            s.send((bank, (message, tick_height))).unwrap();
+        }
+
+        let mut carryover = None;
+        let mut stats = ProcessShredsStats::default();
+        for (entry, tick_height) in [(first, 1), (second, 2)] {
+            let result = recv_slot_components(&r, &mut carryover, &mut stats).unwrap();
+            assert_eq!(result.bank.bank_id(), bank1.bank_id());
+            assert_eq!(result.last_tick_height, tick_height);
+            assert!(matches!(
+                result.item,
+                BroadcastItem::Component(BlockComponent::EntryBatch(entries)) if entries == [entry]
+            ));
+        }
+        assert!(carryover.is_none());
+        assert!(r.is_empty());
     }
 
     #[test]

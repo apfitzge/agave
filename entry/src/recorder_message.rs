@@ -15,6 +15,8 @@ pub enum RecorderMessage {
     SlotStart,
     /// A regular entry containing transactions and/or ticks
     Entry(Entry),
+    /// End the current entry batch for this bank.
+    EndBatch,
     /// A block metadata marker (header or footer)
     Marker(VersionedBlockMarker),
 }
@@ -25,6 +27,7 @@ impl RecorderMessage {
         match self {
             Self::SlotStart => panic!("Attempting to unwrap slot start as entry"),
             Self::Entry(e) => e,
+            Self::EndBatch => panic!("Attempting to unwrap end of batch as entry"),
             Self::Marker(marker) => panic!("Attempting to unwrap marker as entry {marker:?}"),
         }
     }
