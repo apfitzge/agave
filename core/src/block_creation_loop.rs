@@ -417,7 +417,7 @@ fn start_loop(config: BlockCreationLoopConfig, reward_certs_requestor: CertsRequ
 /// Resets poh recorder
 fn reset_poh_recorder(bank: &Arc<Bank>, ctx: &LeaderContext) {
     trace!("{}: resetting poh to {}", ctx.my_pubkey, bank.slot());
-    assert!(ctx.record_receiver.is_shutdown() && ctx.record_receiver.is_safe_to_restart());
+    assert!(ctx.record_receiver.is_shutdown_and_drained());
     let next_leader_slot = ctx.leader_schedule_cache.next_leader_slot(
         &ctx.my_pubkey,
         bank.slot(),
@@ -1824,8 +1824,7 @@ mod tests {
         );
         assert!(ctx.bank_forks.read().unwrap().get(1).is_none());
         assert!(entry_receiver.is_empty());
-        assert!(ctx.record_receiver.is_shutdown());
-        assert!(ctx.record_receiver.is_safe_to_restart());
+        assert!(ctx.record_receiver.is_shutdown_and_drained());
         assert!(!ctx.exit.load(Ordering::Relaxed));
 
         // After refreshing the identity, a later window can still start a bank.
@@ -1971,8 +1970,7 @@ mod tests {
         abort_failed_working_bank(&mut ctx, 1).unwrap();
         assert!(!ctx.poh_recorder.read().unwrap().has_bank());
         assert!(ctx.bank_forks.read().unwrap().get(1).is_none());
-        assert!(ctx.record_receiver.is_shutdown());
-        assert!(ctx.record_receiver.is_safe_to_restart());
+        assert!(ctx.record_receiver.is_shutdown_and_drained());
     }
 
     #[test]
@@ -2005,8 +2003,7 @@ mod tests {
         ));
         assert!(!ctx.poh_recorder.read().unwrap().has_bank());
         assert!(ctx.bank_forks.read().unwrap().get(2).is_none());
-        assert!(ctx.record_receiver.is_shutdown());
-        assert!(ctx.record_receiver.is_safe_to_restart());
+        assert!(ctx.record_receiver.is_shutdown_and_drained());
     }
 
     #[test]
@@ -2043,8 +2040,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_millis(250));
         assert!(!ctx.poh_recorder.read().unwrap().has_bank());
         assert!(ctx.bank_forks.read().unwrap().get(1).is_none());
-        assert!(ctx.record_receiver.is_shutdown());
-        assert!(ctx.record_receiver.is_safe_to_restart());
+        assert!(ctx.record_receiver.is_shutdown_and_drained());
     }
 
     #[test]

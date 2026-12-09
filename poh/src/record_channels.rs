@@ -14,6 +14,9 @@ use {
     solana_runtime::bank::BankId,
 };
 
+/// High bit of `active_senders`. While set, senders cannot take new snapshots.
+const RESERVATIONS_BLOCKED: u64 = 1 << 63;
+
 /// Create a channel pair for communicating [`Record`]s.
 /// Transaction processing threads (workers/vote thread) send records, and
 /// the block creation loop receives them.
@@ -32,7 +35,7 @@ pub fn record_channels(track_transaction_indexes: bool) -> (RecordSender, Record
     let (sender, receiver) = bounded(CAPACITY);
 
     // Begin in a shutdown state.
-    let bank_id_allowed_insertions = BankIdAllowedInsertions::new_shutdown();
+    let bank_id_allowed_insertions = Arc::new(BankIdAllowedInsertions::new_shutdown());
     let transaction_indexes = if track_transaction_indexes {
         Some(Arc::new(Mutex::new(0)))
     } else {
@@ -75,10 +78,9 @@ pub enum RecordSenderError {
 /// immediately if the channel is full, shutdown, or if the bank id has changed.
 #[derive(Clone, Debug)]
 pub struct RecordSender {
-    /// Used to track active senders for the current bank id. Used so that the receiver
-    /// side can determine that no more sends are in-flight while shutting down.
+    /// Senders taking a reservation snapshot or publishing a reserved record.
     active_senders: Arc<AtomicU64>,
-    bank_id_allowed_insertions: BankIdAllowedInsertions,
+    bank_id_allowed_insertions: Arc<BankIdAllowedInsertions>,
     sender: Sender<ReservedRecord>,
     transaction_indexes: Option<Arc<Mutex<usize>>>,
 }
@@ -111,50 +113,54 @@ impl RecordSender {
     /// Reserve one channel slot and return its sequence. A failed CAS returns
     /// `Ok(None)` so the caller can retry after releasing the optional transaction-index lock.
     fn reserve(&self, record_bank_id: BankId) -> Result<Option<u64>, RecordSenderError> {
-        // Get the current bank_id and allowed insertions.
-        // If there are no allowed insertions, the channel is full - just return immediately.
-        // If the `record`'s bank_id is different from the current bank_id,
-        // return immediately.
-        let current_bank_id_allowed_insertions =
-            self.bank_id_allowed_insertions.0.load(Ordering::Acquire);
-        let (bank_id, allowed_insertions) = (
-            BankIdAllowedInsertions::bank_id(current_bank_id_allowed_insertions),
-            BankIdAllowedInsertions::allowed_insertions(current_bank_id_allowed_insertions),
-        );
+        // Pin before reading either atomic. A successful reservation keeps its pin through publish.
+        let active = self.active_senders.fetch_add(1, Ordering::AcqRel);
+        let result = if active & RESERVATIONS_BLOCKED == 0 {
+            self.reserve_pinned(record_bank_id)
+        } else {
+            Err(RecordSenderError::Shutdown)
+        };
+        if !matches!(result, Ok(Some(_))) {
+            self.active_senders.fetch_sub(1, Ordering::AcqRel);
+        }
+        result
+    }
 
-        if BankIdAllowedInsertions::is_shutdown(current_bank_id_allowed_insertions) {
+    fn reserve_pinned(&self, record_bank_id: BankId) -> Result<Option<u64>, RecordSenderError> {
+        let current = self
+            .bank_id_allowed_insertions
+            .packed
+            .load(Ordering::Acquire);
+        if BankIdAllowedInsertions::is_shutdown(current) {
             return Err(RecordSenderError::Shutdown);
         }
-        if bank_id != EncodedBankId::new(record_bank_id) {
+        // While pinned, restart cannot change the bank or reuse the packed state.
+        if self
+            .bank_id_allowed_insertions
+            .bank_id
+            .load(Ordering::Acquire)
+            != u64::from(record_bank_id)
+        {
             return Err(RecordSenderError::InactiveBankId);
         }
+
+        let allowed_insertions = BankIdAllowedInsertions::allowed_insertions(current);
         if allowed_insertions == 0 {
             return Err(RecordSenderError::Full);
         }
 
-        let sequence = BankIdAllowedInsertions::sequence(current_bank_id_allowed_insertions);
-        let new_bank_id_allowed_insertions = BankIdAllowedInsertions::encoded_value(
-            bank_id,
+        let sequence = BankIdAllowedInsertions::sequence(current);
+        let next = BankIdAllowedInsertions::encoded_value(
             allowed_insertions.wrapping_sub(1),
             sequence.wrapping_add(1) & BankIdAllowedInsertions::SEQUENCE_MASK,
         );
 
-        // Increment this before CAS so the receiver can see this send is in-flight.
-        self.active_senders.fetch_add(1, Ordering::AcqRel);
-
         if self
             .bank_id_allowed_insertions
-            .0
-            .compare_exchange(
-                current_bank_id_allowed_insertions,
-                new_bank_id_allowed_insertions,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .packed
+            .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            // Failed to reserve space, decrement active senders and try again.
-            self.active_senders.fetch_sub(1, Ordering::AcqRel);
             return Ok(None);
         }
 
@@ -191,10 +197,10 @@ pub struct ReservedRecord {
 pub struct RecordReceiver {
     /// Maximum number of records that may be reserved for the active bank.
     capacity: u64,
-    /// Number of senders between reservation and channel insertion.
+    /// Senders taking a reservation snapshot or publishing a reserved record.
     active_senders: Arc<AtomicU64>,
-    /// Packed active bank id and remaining insertions, or disabled when shut down.
-    bank_id_allowed_insertions: BankIdAllowedInsertions,
+    /// Shared active bank ID and packed reservation state.
+    bank_id_allowed_insertions: Arc<BankIdAllowedInsertions>,
     /// Bounded channel carrying reserved records.
     receiver: Receiver<ReservedRecord>,
     /// Optional monotonic transaction index shared with senders.
@@ -216,15 +222,16 @@ impl RecordReceiver {
     /// Check if the channel is shutdown.
     pub fn is_shutdown(&self) -> bool {
         BankIdAllowedInsertions::is_shutdown(
-            self.bank_id_allowed_insertions.0.load(Ordering::Acquire),
+            self.bank_id_allowed_insertions
+                .packed
+                .load(Ordering::Acquire),
         )
     }
 
     /// Re-enable the channel after a shutdown.
     pub fn restart(&mut self, bank_id: BankId) {
-        let bank_id = EncodedBankId::new(bank_id);
+        assert!(self.is_shutdown_and_drained());
         assert!(self.receiver.is_empty());
-        assert!(!self.has_outstanding_records());
 
         // Reset transaction indexes if tracking them - BEFORE allowing new insertions.
         let transaction_indexes_lock =
@@ -236,34 +243,46 @@ impl RecordReceiver {
                     lock
                 });
 
-        self.bank_id_allowed_insertions.0.store(
-            BankIdAllowedInsertions::encoded_value(bank_id, self.capacity, 0),
+        // Closing admission invalidates old snapshots. Wait for their holders
+        // to leave before reopening can make the same packed value valid again.
+        self.active_senders
+            .fetch_or(RESERVATIONS_BLOCKED, Ordering::AcqRel);
+        while self.active_senders.load(Ordering::Acquire) != RESERVATIONS_BLOCKED {
+            core::hint::spin_loop();
+        }
+
+        self.bank_id_allowed_insertions
+            .bank_id
+            .store(u64::from(bank_id), Ordering::Release);
+        self.bank_id_allowed_insertions.packed.store(
+            BankIdAllowedInsertions::encoded_value(self.capacity, 0),
             Ordering::Release,
         );
 
-        // Drop lock AFTER allowing new insertions. This makes any sends grabbing locks
-        // wait until after the bank id has been changed. Meaning the CAS in try_send
-        // will always succeed, if passing previous checks.
+        // Sender pins acquire both new values through this release.
+        self.active_senders
+            .fetch_and(!RESERVATIONS_BLOCKED, Ordering::Release);
+
+        // Index-tracking senders can enter after the new bank is visible.
         drop(transaction_indexes_lock);
     }
 
-    /// All record credits have been returned and there are no active senders.
-    pub fn is_safe_to_restart(&self) -> bool {
-        // The order here is important. active_senders must be checked first.
-        // If checked after is_empty, we could have a race:
-        // 1) sender has not sent yet, active_senders = 1. is_empty = true.
-        // 2) sender sends, decrements active_senders = 0.
-        // 3) receiver checks active_senders == 0 && is_empty == true,
-        //    thinks the channel is empty with no active senders, but there is
-        //    actually a record in the channel now!
-        self.active_senders.load(Ordering::Acquire) == 0
-            && self.receiver.is_empty()
-            && !self.has_outstanding_records()
+    /// Admission is closed and all accepted records have returned their credits.
+    /// A sender holding an unreserved snapshot can still be active.
+    pub fn is_shutdown_and_drained(&self) -> bool {
+        let packed = self
+            .bank_id_allowed_insertions
+            .packed
+            .load(Ordering::Acquire);
+        BankIdAllowedInsertions::is_shutdown(packed)
+            && BankIdAllowedInsertions::allowed_insertions(packed) == self.capacity
     }
 
     fn has_outstanding_records(&self) -> bool {
         BankIdAllowedInsertions::allowed_insertions(
-            self.bank_id_allowed_insertions.0.load(Ordering::Acquire),
+            self.bank_id_allowed_insertions
+                .packed
+                .load(Ordering::Acquire),
         ) != self.capacity
     }
 
@@ -278,15 +297,17 @@ impl RecordReceiver {
                 Ok(record) => return Ok(record),
 
                 Err(TryRecvError::Empty) => {
-                    // If any sender is still in-flight, we are not allowed to conclude "done".
-                    if self.active_senders.load(Ordering::Acquire) != 0 {
+                    // Once closed and drained, only unreserved snapshots or
+                    // already delivered records can still hold an active pin.
+                    if self.active_senders.load(Ordering::Acquire) != 0
+                        && (!self.is_shutdown() || self.has_outstanding_records())
+                    {
                         core::hint::spin_loop();
                         continue;
                     }
 
-                    // No in-flight senders observed, but re-check the channel once more.
-                    // a sender could have enqueued right after the previous Empty observation
-                    // and then dropped active_senders back to 0. Re-check once.
+                    // A sender could have enqueued after the first Empty observation
+                    // and cleared its pin before we checked the count.
                     match self.receiver.try_recv() {
                         Ok(record) => return Ok(record),
                         Err(TryRecvError::Empty) => return Err(TryRecvError::Empty),
@@ -356,7 +377,7 @@ impl RecordBuffer {
         self.next_sequence = BankIdAllowedInsertions::next_sequence(self.next_sequence);
         receiver
             .bank_id_allowed_insertions
-            .0
+            .packed
             .fetch_add(1, Ordering::AcqRel);
     }
 
@@ -391,30 +412,15 @@ impl RecordBuffer {
     }
 }
 
-/// The bank ID field of [`BankIdAllowedInsertions`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct EncodedBankId(u64);
-
-impl EncodedBankId {
-    const BITS: u64 =
-        BankIdAllowedInsertions::SHUTDOWN_SHIFT - BankIdAllowedInsertions::BANK_ID_SHIFT;
-    const MAX: Self = Self((1 << Self::BITS) - 1);
-
-    fn new(bank_id: BankId) -> Self {
-        let bank_id = u64::from(bank_id);
-        assert!(bank_id <= Self::MAX.0);
-        Self(bank_id)
-    }
-}
-
-/// Packed bank ID, next reservation sequence, and available channel credits.
+/// The full bank ID and the packed state used to reserve a record.
 ///
 /// ```text
-/// [ shutdown | bank_id        | next_sequence | allowed_insertions ]
-/// [ 63 (1)   | 62..=20 (43)    | 19..=10 (10)   | 9..=0 (10)         ]
+/// [ shutdown | unused       | next_sequence | allowed_insertions ]
+/// [ 63 (1)   | 62..=20 (43)  | 19..=10 (10)   | 9..=0 (10)         ]
 /// ```
 ///
-/// The maximum bank ID is `2^43 - 1`. The sequence wraps after 1024 reservations.
+/// Restart waits for all old snapshots to be released before reusing the word.
+/// The sequence wraps after 1024 reservations.
 ///
 /// Each [`Record`] is a separate hash in the PoH stream, so the number of allowed
 /// insertions guarantees enough space for every record that is sent.
@@ -424,8 +430,11 @@ impl EncodedBankId {
 /// A credit is reserved before publishing and returned on delivery in order.
 /// A sequence cannot be reused while a record with that sequence still holds
 /// a credit, since the 1024 sequence values outnumber the 1023 credits.
-#[derive(Clone, Debug)]
-struct BankIdAllowedInsertions(Arc<AtomicU64>);
+#[derive(Debug)]
+struct BankIdAllowedInsertions {
+    packed: AtomicU64,
+    bank_id: AtomicU64,
+}
 
 impl BankIdAllowedInsertions {
     /// Number of bits used to track allowed insertions.
@@ -435,37 +444,29 @@ impl BankIdAllowedInsertions {
     const SEQUENCE_BITS: u64 = 10;
     const SEQUENCE_MASK: u64 = (1 << Self::SEQUENCE_BITS) - 1;
     const SEQUENCE_SHIFT: u64 = Self::ALLOWED_INSERTIONS_BITS;
-    const BANK_ID_SHIFT: u64 = Self::SEQUENCE_SHIFT + Self::SEQUENCE_BITS;
-
     const SHUTDOWN_SHIFT: u64 = 63;
     const SHUTDOWN: u64 = 1 << Self::SHUTDOWN_SHIFT;
 
-    /// Create a new `BankIdAllowedInsertions` with state consistent with a
-    /// shutdown state:
-    /// all credits are available and the shutdown bit is set.
     fn new_shutdown() -> Self {
-        Self(Arc::new(AtomicU64::new(
-            Self::SHUTDOWN | Self::MAX_ALLOWED_INSERTIONS,
-        )))
+        Self {
+            packed: AtomicU64::new(Self::SHUTDOWN | Self::MAX_ALLOWED_INSERTIONS),
+            bank_id: AtomicU64::new(0),
+        }
     }
 
     /// Disable new reservations while preserving existing reservations.
     fn shutdown(&self) {
-        self.0.fetch_or(Self::SHUTDOWN, Ordering::AcqRel);
+        self.packed.fetch_or(Self::SHUTDOWN, Ordering::AcqRel);
     }
 
     fn is_shutdown(value: u64) -> bool {
         value & Self::SHUTDOWN != 0
     }
 
-    const fn encoded_value(bank_id: EncodedBankId, allowed_insertions: u64, sequence: u64) -> u64 {
+    const fn encoded_value(allowed_insertions: u64, sequence: u64) -> u64 {
         assert!(allowed_insertions <= Self::MAX_ALLOWED_INSERTIONS);
         assert!(sequence <= Self::SEQUENCE_MASK);
-        (bank_id.0 << Self::BANK_ID_SHIFT) | (sequence << Self::SEQUENCE_SHIFT) | allowed_insertions
-    }
-
-    fn bank_id(value: u64) -> EncodedBankId {
-        EncodedBankId((value & !Self::SHUTDOWN) >> Self::BANK_ID_SHIFT)
+        (sequence << Self::SEQUENCE_SHIFT) | allowed_insertions
     }
 
     fn sequence(value: u64) -> u64 {
@@ -536,7 +537,6 @@ mod tests {
             Err(RecordSenderError::Full)
         ));
 
-        assert!(!receiver.is_safe_to_restart());
         let arrival = receiver.inner().try_recv().unwrap();
         assert!(matches!(
             sender.try_send(test_record(BankId::new(1), 1)),
@@ -550,14 +550,20 @@ mod tests {
         for _ in 1..BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS {
             assert!(record_buffer.try_recv(&receiver).is_ok());
         }
-        assert!(receiver.is_safe_to_restart());
+        assert!(!receiver.is_shutdown_and_drained());
+        receiver.shutdown();
+        assert!(receiver.is_shutdown_and_drained());
     }
 
     #[test]
-    fn test_reservation_sequence_wraps_without_changing_other_fields() {
+    fn test_reservation_sequence_wraps_without_losing_credits() {
         let (sender, mut receiver) = record_channels(false);
-        let bank_id = BankId::new(EncodedBankId::MAX.0);
+        let bank_id = BankId::new(u64::MAX);
         receiver.restart(bank_id);
+        assert!(matches!(
+            sender.try_send(test_record(BankId::new(u64::MAX >> 1), 1)),
+            Err(RecordSenderError::InactiveBankId)
+        ));
         let mut buffer = RecordBuffer::default();
 
         for sequence in 1..=BankIdAllowedInsertions::SEQUENCE_MASK + 2 {
@@ -568,8 +574,10 @@ mod tests {
                 (sequence - 1) & BankIdAllowedInsertions::SEQUENCE_MASK,
             );
             assert_eq!(buffer.receive(&receiver, arrival).unwrap().bank_id, bank_id);
-            let packed = sender.bank_id_allowed_insertions.0.load(Ordering::Acquire);
-            assert_eq!(BankIdAllowedInsertions::bank_id(packed), EncodedBankId::MAX);
+            let packed = sender
+                .bank_id_allowed_insertions
+                .packed
+                .load(Ordering::Acquire);
             assert_eq!(
                 BankIdAllowedInsertions::sequence(packed),
                 sequence & BankIdAllowedInsertions::SEQUENCE_MASK,
@@ -607,6 +615,7 @@ mod tests {
         ));
 
         receiver.shutdown();
+        assert!(!receiver.is_shutdown_and_drained());
         sender
             .publish(ReservedRecord {
                 sequence,
@@ -621,7 +630,7 @@ mod tests {
             remaining.count() as u64,
             BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS - 1
         );
-        assert!(receiver.is_safe_to_restart());
+        assert!(receiver.is_shutdown_and_drained());
     }
 
     #[test]
@@ -667,6 +676,66 @@ mod shuttle_tests {
     };
 
     #[test]
+    fn test_restart_waits_for_old_snapshot() {
+        shuttle::check_random(
+            || {
+                let (sender, mut receiver) = record_channels(false);
+                let packed = &sender.bank_id_allowed_insertions.packed;
+                receiver.restart(BankId::FIRST);
+
+                // Pause a sender after reading an open snapshot, before its CAS.
+                sender.active_senders.fetch_add(1, Ordering::AcqRel);
+                let snapshot = packed.load(Ordering::Acquire);
+                let reserved =
+                    BankIdAllowedInsertions::encoded_value(receiver.capacity.wrapping_sub(1), 1);
+
+                receiver.shutdown();
+                assert!(receiver.is_shutdown_and_drained());
+                assert!(
+                    RecordBuffer::default()
+                        .drain_after_shutdown(&receiver)
+                        .next()
+                        .is_none()
+                );
+                let next_bank = BankId::new(1);
+                let restart = shuttle::thread::spawn(move || {
+                    receiver.restart(next_bank);
+                    receiver
+                });
+                while sender.active_senders.load(Ordering::Acquire) & RESERVATIONS_BLOCKED == 0 {
+                    assert!(BankIdAllowedInsertions::is_shutdown(
+                        packed.load(Ordering::Acquire)
+                    ));
+                    shuttle::thread::yield_now();
+                }
+                assert!(matches!(
+                    sender.reserve(next_bank),
+                    Err(RecordSenderError::Shutdown)
+                ));
+                assert_eq!(
+                    packed.compare_exchange(
+                        snapshot,
+                        reserved,
+                        Ordering::AcqRel,
+                        Ordering::Acquire
+                    ),
+                    Err(snapshot | BankIdAllowedInsertions::SHUTDOWN),
+                );
+
+                sender.active_senders.fetch_sub(1, Ordering::AcqRel);
+                let _receiver = restart.join().unwrap();
+                assert_eq!(packed.load(Ordering::Acquire), snapshot);
+                assert!(matches!(
+                    sender.try_send(test_record(BankId::FIRST, 1)),
+                    Err(RecordSenderError::InactiveBankId)
+                ));
+                sender.try_send(test_record(next_bank, 1)).unwrap();
+            },
+            100,
+        );
+    }
+
+    #[test]
     fn test_sender_shutdown_safety_race() {
         const NUM_TEST_RUNS: usize = 100;
         shuttle::check_random(
@@ -701,7 +770,7 @@ mod shuttle_tests {
                 let mut receives = 0;
                 let mut record_buffer = RecordBuffer::default();
                 while receives < ITERATIONS_PER_RUN {
-                    if receiver.is_shutdown() && receiver.is_safe_to_restart() {
+                    if receiver.is_shutdown_and_drained() {
                         current_bank_id = bank_ids.next();
                         record_buffer.reset();
                         receiver.restart(current_bank_id);
@@ -771,7 +840,7 @@ mod shuttle_tests {
                     .collect();
                 assert_eq!(records.len(), 1);
                 assert_eq!(records[0].bank_id, BankId::new(0));
-                assert!(receiver.is_safe_to_restart());
+                assert!(receiver.is_shutdown_and_drained());
             },
             NUM_TEST_RUNS,
         )
