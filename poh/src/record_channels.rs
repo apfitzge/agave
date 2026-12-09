@@ -11,8 +11,12 @@ use std::sync::{
 use {
     crate::poh_recorder::Record,
     crossbeam_channel::{Receiver, Sender, TryRecvError, bounded},
+    solana_ledger::shred::get_data_shred_bytes_per_batch_typical,
     solana_runtime::bank::BankId,
 };
+
+const FEC_SET_BYTES: u64 = get_data_shred_bytes_per_batch_typical();
+const ENTRY_BATCH_PREFIX_BYTES: u64 = 8; // Vec<Entry> length
 
 /// High bit of `active_senders`. While set, senders cannot take new snapshots.
 const RESERVATIONS_BLOCKED: u64 = 1 << 63;
@@ -89,6 +93,7 @@ impl RecordSender {
     pub fn try_send(&self, record: Record) -> Result<Option<usize>, RecordSenderError> {
         let num_transactions = record.transactions.len();
         assert!(num_transactions > 0);
+        let entry_bytes = record.entry_bytes();
         loop {
             // Grab lock on `transaction_indexes` here to ensure we are sending
             // sequentially, ONLY if this exists.
@@ -97,7 +102,7 @@ impl RecordSender {
                 .as_ref()
                 .map(|transaction_indexes| transaction_indexes.lock().unwrap());
 
-            let Some(sequence) = self.reserve(record.bank_id)? else {
+            let Some(sequence) = self.reserve(record.bank_id, entry_bytes)? else {
                 continue;
             };
 
@@ -112,11 +117,15 @@ impl RecordSender {
 
     /// Reserve one channel slot and return its sequence. A failed CAS returns
     /// `Ok(None)` so the caller can retry after releasing the optional transaction-index lock.
-    fn reserve(&self, record_bank_id: BankId) -> Result<Option<u64>, RecordSenderError> {
+    fn reserve(
+        &self,
+        record_bank_id: BankId,
+        entry_bytes: u64,
+    ) -> Result<Option<u64>, RecordSenderError> {
         // Pin before reading either atomic. A successful reservation keeps its pin through publish.
         let active = self.active_senders.fetch_add(1, Ordering::AcqRel);
         let result = if active & RESERVATIONS_BLOCKED == 0 {
-            self.reserve_pinned(record_bank_id)
+            self.reserve_pinned(record_bank_id, entry_bytes)
         } else {
             Err(RecordSenderError::Shutdown)
         };
@@ -126,7 +135,11 @@ impl RecordSender {
         result
     }
 
-    fn reserve_pinned(&self, record_bank_id: BankId) -> Result<Option<u64>, RecordSenderError> {
+    fn reserve_pinned(
+        &self,
+        record_bank_id: BankId,
+        entry_bytes: u64,
+    ) -> Result<Option<u64>, RecordSenderError> {
         let current = self
             .bank_id_allowed_insertions
             .packed
@@ -150,10 +163,7 @@ impl RecordSender {
         }
 
         let sequence = BankIdAllowedInsertions::sequence(current);
-        let next = BankIdAllowedInsertions::encoded_value(
-            allowed_insertions.wrapping_sub(1),
-            sequence.wrapping_add(1) & BankIdAllowedInsertions::SEQUENCE_MASK,
-        );
+        let next = BankIdAllowedInsertions::after_reservation(current, entry_bytes);
 
         if self
             .bank_id_allowed_insertions
@@ -255,7 +265,7 @@ impl RecordReceiver {
             .bank_id
             .store(u64::from(bank_id), Ordering::Release);
         self.bank_id_allowed_insertions.packed.store(
-            BankIdAllowedInsertions::encoded_value(self.capacity, 0),
+            BankIdAllowedInsertions::encoded_value(self.capacity, 0, 0, 0),
             Ordering::Release,
         );
 
@@ -415,10 +425,11 @@ impl RecordBuffer {
 /// The full bank ID and the packed state used to reserve a record.
 ///
 /// ```text
-/// [ shutdown | unused       | next_sequence | allowed_insertions ]
-/// [ 63 (1)   | 62..=20 (43)  | 19..=10 (10)   | 9..=0 (10)         ]
+/// [ shutdown | unused      | fec_fullness | fec_sets_charged | next_sequence | allowed_insertions ]
+/// [ 63 (1)   | 62..=46 (17) | 45..=31 (15)  | 30..=20 (11)      | 19..=10 (10)   | 9..=0 (10)         ]
 /// ```
 ///
+/// FEC fullness is the number of bytes used in the current FEC set.
 /// Restart waits for all old snapshots to be released before reusing the word.
 /// The sequence wraps after 1024 reservations.
 ///
@@ -444,6 +455,12 @@ impl BankIdAllowedInsertions {
     const SEQUENCE_BITS: u64 = 10;
     const SEQUENCE_MASK: u64 = (1 << Self::SEQUENCE_BITS) - 1;
     const SEQUENCE_SHIFT: u64 = Self::ALLOWED_INSERTIONS_BITS;
+    const FEC_SETS_BITS: u64 = 11;
+    const FEC_SETS_MASK: u64 = (1 << Self::FEC_SETS_BITS) - 1;
+    const FEC_SETS_SHIFT: u64 = Self::SEQUENCE_SHIFT + Self::SEQUENCE_BITS;
+    const FEC_FULLNESS_BITS: u64 = 15;
+    const FEC_FULLNESS_MASK: u64 = (1 << Self::FEC_FULLNESS_BITS) - 1;
+    const FEC_FULLNESS_SHIFT: u64 = Self::FEC_SETS_SHIFT + Self::FEC_SETS_BITS;
     const SHUTDOWN_SHIFT: u64 = 63;
     const SHUTDOWN: u64 = 1 << Self::SHUTDOWN_SHIFT;
 
@@ -463,10 +480,46 @@ impl BankIdAllowedInsertions {
         value & Self::SHUTDOWN != 0
     }
 
-    const fn encoded_value(allowed_insertions: u64, sequence: u64) -> u64 {
+    /// Compute the packed word after reserving a record on an open channel with a free credit.
+    fn after_reservation(current: u64, entry_bytes: u64) -> u64 {
+        let (additional_fec_sets, next_fec_fullness) =
+            fec_charge_for_entry(Self::fec_fullness(current), entry_bytes);
+        // The 11-bit count plus ceil(u64::MAX / FEC_SET_BYTES) fits in u64.
+        // The existing byte budget still controls admission. Keep recording even if this
+        // accounting reaches the field's maximum before we switch over.
+        let fec_sets_charged = Self::fec_sets_charged(current)
+            .wrapping_add(additional_fec_sets)
+            .min(Self::FEC_SETS_MASK);
+        Self::encoded_value(
+            Self::allowed_insertions(current).wrapping_sub(1),
+            Self::next_sequence(Self::sequence(current)),
+            fec_sets_charged,
+            next_fec_fullness,
+        )
+    }
+
+    const fn encoded_value(
+        allowed_insertions: u64,
+        sequence: u64,
+        fec_sets_charged: u64,
+        fec_fullness: u64,
+    ) -> u64 {
         assert!(allowed_insertions <= Self::MAX_ALLOWED_INSERTIONS);
         assert!(sequence <= Self::SEQUENCE_MASK);
-        (sequence << Self::SEQUENCE_SHIFT) | allowed_insertions
+        assert!(fec_sets_charged <= Self::FEC_SETS_MASK);
+        assert!(fec_fullness <= Self::FEC_FULLNESS_MASK);
+        (fec_fullness << Self::FEC_FULLNESS_SHIFT)
+            | (fec_sets_charged << Self::FEC_SETS_SHIFT)
+            | (sequence << Self::SEQUENCE_SHIFT)
+            | allowed_insertions
+    }
+
+    fn fec_sets_charged(value: u64) -> u64 {
+        (value >> Self::FEC_SETS_SHIFT) & Self::FEC_SETS_MASK
+    }
+
+    fn fec_fullness(value: u64) -> u64 {
+        (value >> Self::FEC_FULLNESS_SHIFT) & Self::FEC_FULLNESS_MASK
     }
 
     fn sequence(value: u64) -> u64 {
@@ -483,13 +536,32 @@ impl BankIdAllowedInsertions {
     }
 }
 
+/// Return the additional FEC sets charged and the fullness of the last set after appending an entry.
+fn fec_charge_for_entry(current_fec_fullness: u64, entry_bytes: u64) -> (u64, u64) {
+    // An exact FEC boundary closes the batch. Charge the vector prefix on its next opening.
+    let (entry_offset, already_charged) = if current_fec_fullness == 0 {
+        (ENTRY_BATCH_PREFIX_BYTES, 0)
+    } else {
+        (current_fec_fullness, 1)
+    };
+    let fec_bytes_after_append = entry_bytes.saturating_add(entry_offset);
+    let next_fec_fullness = fec_bytes_after_append % FEC_SET_BYTES;
+    // Division leaves room to round up. The positive entry offset guarantees at least one
+    // set after rounding, so subtracting the zero or one set already charged is safe.
+    let additional_fec_sets = (fec_bytes_after_append / FEC_SET_BYTES)
+        .wrapping_add(u64::from(next_fec_fullness != 0))
+        .wrapping_sub(already_charged);
+    (additional_fec_sets, next_fec_fullness)
+}
+
 #[cfg(test)]
 mod tests {
     use {super::*, solana_hash::Hash, solana_transaction::versioned::VersionedTransaction};
 
+    pub(super) const TEST_ENTRY_BYTES: u64 = 256;
+
     pub(super) fn test_record(bank_id: BankId, num_transactions: usize) -> Record {
         // These synthetic records exercise channel ordering and capacity.
-        const TEST_ENTRY_BYTES: u64 = 256;
         Record::new(
             Hash::default(),
             vec![VersionedTransaction::default(); num_transactions],
@@ -565,6 +637,7 @@ mod tests {
             Err(RecordSenderError::InactiveBankId)
         ));
         let mut buffer = RecordBuffer::default();
+        let packed = &sender.bank_id_allowed_insertions.packed;
 
         for sequence in 1..=BankIdAllowedInsertions::SEQUENCE_MASK + 2 {
             sender.try_send(test_record(bank_id, 1)).unwrap();
@@ -574,19 +647,77 @@ mod tests {
                 (sequence - 1) & BankIdAllowedInsertions::SEQUENCE_MASK,
             );
             assert_eq!(buffer.receive(&receiver, arrival).unwrap().bank_id, bank_id);
-            let packed = sender
-                .bank_id_allowed_insertions
-                .packed
-                .load(Ordering::Acquire);
+            let state = packed.load(Ordering::Acquire);
             assert_eq!(
-                BankIdAllowedInsertions::sequence(packed),
+                BankIdAllowedInsertions::sequence(state),
                 sequence & BankIdAllowedInsertions::SEQUENCE_MASK,
             );
             assert_eq!(
-                BankIdAllowedInsertions::allowed_insertions(packed),
+                BankIdAllowedInsertions::allowed_insertions(state),
                 BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS,
             );
         }
+    }
+
+    #[test]
+    fn test_reservation_charges_fec_sets_from_entry_bytes() {
+        let (sender, mut receiver) = record_channels(false);
+        let bank_id = BankId::FIRST;
+        receiver.restart(bank_id);
+        let packed = &sender.bank_id_allowed_insertions.packed;
+        let cases = [
+            // First entry pays for the batch prefix. The second fits exactly.
+            (
+                FEC_SET_BYTES - ENTRY_BATCH_PREFIX_BYTES - 1,
+                1,
+                FEC_SET_BYTES - 1,
+            ),
+            (1, 1, 0),
+            // The exact boundary starts a new batch. This entry spans three sets.
+            (2 * FEC_SET_BYTES + 1, 4, ENTRY_BATCH_PREFIX_BYTES + 1),
+            // An append can spill from a partially full set into the next one.
+            (FEC_SET_BYTES, 5, ENTRY_BATCH_PREFIX_BYTES + 1),
+        ];
+        for (entry_bytes, expected_fec_sets_charged, expected_fec_fullness) in cases {
+            let record = Record::new(
+                Hash::default(),
+                vec![VersionedTransaction::default()],
+                bank_id,
+                entry_bytes,
+            );
+            sender.try_send(record).unwrap();
+            let state = packed.load(Ordering::Acquire);
+            assert_eq!(
+                BankIdAllowedInsertions::fec_sets_charged(state),
+                expected_fec_sets_charged
+            );
+            assert_eq!(
+                BankIdAllowedInsertions::fec_fullness(state),
+                expected_fec_fullness
+            );
+        }
+
+        receiver.shutdown();
+        assert_eq!(
+            RecordBuffer::default()
+                .drain_after_shutdown(&receiver)
+                .count(),
+            cases.len()
+        );
+        let state = packed.load(Ordering::Acquire);
+        let (_, expected_fec_sets_charged, expected_fec_fullness) = cases[cases.len() - 1];
+        assert_eq!(
+            BankIdAllowedInsertions::fec_sets_charged(state),
+            expected_fec_sets_charged
+        );
+        assert_eq!(
+            BankIdAllowedInsertions::fec_fullness(state),
+            expected_fec_fullness
+        );
+        receiver.restart(BankId::new(1));
+        let state = packed.load(Ordering::Acquire);
+        assert_eq!(BankIdAllowedInsertions::fec_sets_charged(state), 0);
+        assert_eq!(BankIdAllowedInsertions::fec_fullness(state), 0);
     }
 
     #[test]
@@ -601,7 +732,7 @@ mod tests {
             buffer.try_recv(&receiver).unwrap();
         }
 
-        let sequence = sender.reserve(bank_id).unwrap().unwrap();
+        let sequence = sender.reserve(bank_id, TEST_ENTRY_BYTES).unwrap().unwrap();
         assert_eq!(sequence, BankIdAllowedInsertions::SEQUENCE_MASK);
         for _ in 1..BankIdAllowedInsertions::MAX_ALLOWED_INSERTIONS {
             sender.try_send(test_record(bank_id, 2)).unwrap();
@@ -671,7 +802,10 @@ mod tests {
 #[cfg(all(test, feature = "shuttle-test"))]
 mod shuttle_tests {
     use {
-        super::{tests::test_record, *},
+        super::{
+            tests::{TEST_ENTRY_BYTES, test_record},
+            *,
+        },
         solana_runtime::bank::BankIdGenerator,
     };
 
@@ -686,8 +820,12 @@ mod shuttle_tests {
                 // Pause a sender after reading an open snapshot, before its CAS.
                 sender.active_senders.fetch_add(1, Ordering::AcqRel);
                 let snapshot = packed.load(Ordering::Acquire);
-                let reserved =
-                    BankIdAllowedInsertions::encoded_value(receiver.capacity.wrapping_sub(1), 1);
+                let reserved = BankIdAllowedInsertions::encoded_value(
+                    receiver.capacity.wrapping_sub(1),
+                    1,
+                    0,
+                    0,
+                );
 
                 receiver.shutdown();
                 assert!(receiver.is_shutdown_and_drained());
@@ -709,7 +847,7 @@ mod shuttle_tests {
                     shuttle::thread::yield_now();
                 }
                 assert!(matches!(
-                    sender.reserve(next_bank),
+                    sender.reserve(next_bank, TEST_ENTRY_BYTES),
                     Err(RecordSenderError::Shutdown)
                 ));
                 assert_eq!(
@@ -824,7 +962,10 @@ mod shuttle_tests {
                 receiver.restart(BankId::new(0));
 
                 // Pause a sender between reservation and publication.
-                let sequence = sender.reserve(BankId::FIRST).unwrap().unwrap();
+                let sequence = sender
+                    .reserve(BankId::FIRST, TEST_ENTRY_BYTES)
+                    .unwrap()
+                    .unwrap();
                 shuttle::thread::spawn(move || {
                     sender
                         .publish(ReservedRecord {
