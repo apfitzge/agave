@@ -849,6 +849,7 @@ mod tests {
         record_receiver.shutdown();
         let records: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
+            .map(|ordered| ordered.record)
             .collect();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].transactions.len(), 1);
@@ -960,6 +961,7 @@ mod tests {
         record_receiver.shutdown();
         let records: Vec<_> = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
+            .map(|ordered| ordered.record)
             .collect();
         assert_eq!(records.len(), 2);
         assert!(records.iter().all(|record| record.transactions.len() == 1));
@@ -1028,7 +1030,8 @@ mod tests {
         let arrival = record_receiver.inner().try_recv().unwrap();
         let record = RecordBuffer::default()
             .receive(&record_receiver, arrival)
-            .unwrap();
+            .unwrap()
+            .record;
         assert_eq!(record.transactions, txs.clone());
         assert!(record_receiver.inner().try_recv().is_err());
 

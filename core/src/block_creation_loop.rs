@@ -35,7 +35,7 @@ use {
     solana_perf::packet::{BytesPacket, Meta, PacketBatch, bytes::Bytes},
     solana_poh::{
         poh_recorder::{GRACE_TICKS_FACTOR, MAX_GRACE_SLOTS, PohRecorder, PohRecorderError},
-        record_channels::{RecordBuffer, RecordReceiver},
+        record_channels::{OrderedRecord, RecordBuffer, RecordReceiver},
     },
     solana_pubkey::Pubkey,
     solana_rpc::{rpc_subscriptions::RpcSubscriptions, slot_status_notifier::SlotStatusNotifier},
@@ -835,7 +835,7 @@ fn record_and_complete_block(
 
         // Workers can publish out of reservation order. The buffer restores
         // that order before entries are recorded in PoH.
-        let record = match received {
+        let ordered_record = match received {
             Ok(Some(arrival)) => ctx.record_buffer.receive(&ctx.record_receiver, arrival),
             Ok(None) => ctx.record_buffer.take_ready(&ctx.record_receiver),
             Err(_) => Some(
@@ -844,7 +844,7 @@ fn record_and_complete_block(
                     .ok_or(PohRecorderError::ChannelDisconnected)?,
             ),
         };
-        if let Some(record) = record {
+        if let Some(OrderedRecord { record, .. }) = ordered_record {
             if optimistic_parent.is_some() {
                 accumulated_txs.extend(record.transactions.iter().cloned());
             }
@@ -1204,7 +1204,8 @@ fn shutdown_and_drain_record_receiver(
 ) -> Result<(), PohRecorderError> {
     ctx.record_receiver.shutdown();
 
-    for record in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver) {
+    for OrderedRecord { record, .. } in ctx.record_buffer.drain_after_shutdown(&ctx.record_receiver)
+    {
         if let Some(accumulated_txs) = accumulated_txs.as_deref_mut() {
             accumulated_txs.extend(record.transactions.iter().cloned());
         }

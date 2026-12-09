@@ -816,7 +816,8 @@ mod tests {
         let record = RecordBuffer::default()
             .drain_after_shutdown(&record_receiver)
             .next()
-            .unwrap();
+            .unwrap()
+            .record;
         assert_eq!(record.bank_id, bank.bank_id());
         assert_eq!(record.transactions.len(), 1);
         assert_eq!(
