@@ -731,7 +731,11 @@ pub(crate) mod external {
     mod tests {
         use {
             super::*,
-            crate::banking_stage::{committer::Committer, tests::create_slow_genesis_config},
+            crate::{
+                banking_stage::{committer::Committer, tests::create_slow_genesis_config},
+                record_channels::{RecordReceiver, record_channels},
+                transaction_recorder::TransactionRecorder,
+            },
             agave_scheduler_bindings::{SharableTransactionBatchRegion, processed_codes},
             agave_scheduler_handshake::{
                 AgaveSimulateWorkerSession, ClientLogon, ClientSimulateWorkerSession,
@@ -743,10 +747,6 @@ pub(crate) mod external {
             solana_keypair::Keypair,
             solana_leader_schedule::SlotLeader,
             solana_ledger::genesis_utils::GenesisConfigInfo,
-            solana_poh::{
-                record_channels::{RecordReceiver, record_channels},
-                transaction_recorder::TransactionRecorder,
-            },
             solana_pubkey::Pubkey,
             solana_runtime::bank_forks::BankForks,
             solana_signer::Signer,
@@ -2317,10 +2317,14 @@ impl ConsumeWorkerTransactionErrorMetrics {
 mod tests {
     use {
         super::*,
-        crate::banking_stage::{
-            committer::Committer,
-            scheduler_messages::{MaxAge, TransactionBatchId},
-            tests::{create_slow_genesis_config, sanitize_transactions},
+        crate::{
+            banking_stage::{
+                committer::Committer,
+                scheduler_messages::{MaxAge, TransactionBatchId},
+                tests::{create_slow_genesis_config, sanitize_transactions},
+            },
+            record_channels::{RecordReceiver, record_channels},
+            transaction_recorder::TransactionRecorder,
         },
         crossbeam_channel::bounded,
         solana_clock::Slot,
@@ -2331,10 +2335,6 @@ mod tests {
         solana_message::{
             AddressLookupTableAccount, SimpleAddressLoader, VersionedMessage,
             v0::{self, LoadedAddresses},
-        },
-        solana_poh::{
-            record_channels::{RecordReceiver, record_channels},
-            transaction_recorder::TransactionRecorder,
         },
         solana_pubkey::Pubkey,
         solana_runtime::{bank::Bank, bank_forks::BankForks},
