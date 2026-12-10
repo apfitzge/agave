@@ -617,7 +617,6 @@ fn produce_first_slot(
         parent_block.slot,
         Some(parent_block.block_id),
         *block_timer,
-        /* entry_bytes_consumed */ 0,
     )
     .and_then(|working_bank| {
         produce_slot(
@@ -648,7 +647,6 @@ fn produce_intra_window_slot(
         slot - 1,
         None,
         *block_timer,
-        /* entry_bytes_consumed */ 0,
     )
     .and_then(|working_bank| {
         produce_slot(
@@ -1101,7 +1099,6 @@ fn handle_parent_ready(
         ))?;
     let cleared_bank_id = bank.bank_id();
     bank.quiesce_transaction_execution();
-    let entry_bytes_consumed = bank.entry_bytes_budget().consumed();
     ctx.bank_forks_controller
         .clear_bank(slot)
         .map_err(|_| PohRecorderError::ResetBankError(old_parent_slot, new_parent_slot))?;
@@ -1140,7 +1137,6 @@ fn handle_parent_ready(
         new_parent_slot,
         Some(new_parent_block_id),
         *block_timer,
-        entry_bytes_consumed,
     )
     .map_err(|_| PohRecorderError::ResetBankError(old_parent_slot, new_parent_slot))?;
     update_leader_window_clock(ctx, slot, *block_timer);
@@ -1254,7 +1250,6 @@ fn start_leader_wait_for_parent_replay(
     parent_slot: Slot,
     parent_block_id: Option<BlockId>,
     block_timer: Instant,
-    entry_bytes_consumed: u64,
 ) -> Result<Arc<Bank>, StartLeaderError> {
     trace!(
         "{}: Attempting to start leader slot {slot} parent {parent_slot}",
@@ -1282,14 +1277,7 @@ fn start_leader_wait_for_parent_replay(
             ));
         }
 
-        match maybe_start_leader(
-            ctx,
-            slot_metrics,
-            slot,
-            parent_slot,
-            parent_block_id,
-            entry_bytes_consumed,
-        ) {
+        match maybe_start_leader(ctx, slot_metrics, slot, parent_slot, parent_block_id) {
             Ok(()) => {
                 slot_delay_measure.stop();
                 slot_metrics.slot_delay_us += slot_delay_measure.as_us();
@@ -1374,7 +1362,6 @@ fn maybe_start_leader(
     slot: Slot,
     parent_slot: Slot,
     parent_block_id: Option<BlockId>,
-    entry_bytes_consumed: u64,
 ) -> Result<(), StartLeaderError> {
     if ctx.bank_forks.read().unwrap().get(slot).is_some() {
         slot_metrics.already_have_bank_count += 1;
@@ -1402,7 +1389,7 @@ fn maybe_start_leader(
     }
 
     // Create and insert the bank
-    create_and_insert_leader_bank(slot, parent_bank, entry_bytes_consumed, ctx)
+    create_and_insert_leader_bank(slot, parent_bank, ctx)
 }
 
 /// Creates and inserts the leader bank `slot` of this window with
@@ -1410,7 +1397,6 @@ fn maybe_start_leader(
 fn create_and_insert_leader_bank(
     slot: Slot,
     parent_bank: Arc<Bank>,
-    entry_bytes_consumed: u64,
     ctx: &mut LeaderContext,
 ) -> Result<(), StartLeaderError> {
     let parent_slot = parent_bank.slot();
@@ -1472,16 +1458,6 @@ fn create_and_insert_leader_bank(
         &ctx.slot_status_notifier,
     )
     .mark_leader_bank();
-
-    // A sad leader handover recreates the bank for the same slot, but the entries emitted before
-    // the UpdateParent marker still occupy shreds in that slot. Preserve their reservations before
-    // exposing the replacement bank to BankingStage.
-    tpu_bank
-        .entry_bytes_budget()
-        .reserve(entry_bytes_consumed)
-        .expect(
-            "No feature flag could have been activated in this same slot to cause reserve to fail",
-        );
 
     // Insertion waits synchronously for ReplayStage, which may be waiting to quiesce this parent.
     drop(parent_execution_guard);
@@ -1885,7 +1861,6 @@ mod tests {
             0,
             Some(parent_block_id),
             Instant::now(),
-            0,
         )
         .unwrap();
         assert_eq!(bank.slot(), 4);
@@ -1954,7 +1929,7 @@ mod tests {
             mut ctx, root_bank, ..
         } = fixture;
 
-        create_and_insert_leader_bank(1, root_bank.clone(), 0, &mut ctx).unwrap();
+        create_and_insert_leader_bank(1, root_bank.clone(), &mut ctx).unwrap();
         assert!(ctx.poh_recorder.read().unwrap().has_bank());
         assert!(ctx.bank_forks.read().unwrap().get(1).is_some());
 
@@ -1984,7 +1959,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(1))
                 .unwrap();
         });
-        create_and_insert_leader_bank(1, root_bank, 0, &mut ctx).unwrap();
+        create_and_insert_leader_bank(1, root_bank, &mut ctx).unwrap();
         assert!(ctx.poh_recorder.read().unwrap().has_bank());
         assert!(ctx.bank_forks.read().unwrap().get(1).is_some());
 
@@ -2017,7 +1992,7 @@ mod tests {
         let parent_bank = ctx.bank_forks.read().unwrap().get(1).unwrap();
         drop(entry_receiver);
 
-        let err = create_and_insert_leader_bank(2, parent_bank, 0, &mut ctx).unwrap_err();
+        let err = create_and_insert_leader_bank(2, parent_bank, &mut ctx).unwrap_err();
         assert!(matches!(
             err,
             StartLeaderError::PohRecorder(PohRecorderError::SendError(_))
@@ -2039,7 +2014,7 @@ mod tests {
         } = fixture;
         *ctx.highest_parent_ready.write().unwrap() = (2, Block::new_unique(0));
 
-        create_and_insert_leader_bank(1, root_bank, 0, &mut ctx).unwrap();
+        create_and_insert_leader_bank(1, root_bank, &mut ctx).unwrap();
         let bank_id = ctx.poh_recorder.read().unwrap().bank().unwrap().bank_id();
         record_sender
             .try_send(test_record(bank_id, versioned_transfer(1)))
@@ -2117,14 +2092,9 @@ mod tests {
         );
 
         let leader_slot = 4;
-        create_and_insert_leader_bank(leader_slot, optimistic_parent, 0, &mut ctx).unwrap();
+        create_and_insert_leader_bank(leader_slot, optimistic_parent, &mut ctx).unwrap();
         let optimistic_bank = ctx.poh_recorder.read().unwrap().bank().unwrap();
         let optimistic_bank_id = optimistic_bank.bank_id();
-        const ENTRY_BYTES_CONSUMED_BEFORE_HANDOVER: u64 = 1_024;
-        optimistic_bank
-            .entry_bytes_budget()
-            .reserve(ENTRY_BYTES_CONSUMED_BEFORE_HANDOVER)
-            .unwrap();
         assert_eq!(
             ctx.poh_recorder.read().unwrap().start_bank_id(),
             optimistic_parent_bank_id
@@ -2194,17 +2164,6 @@ mod tests {
 
         assert_eq!(new_bank.slot(), leader_slot);
         assert_eq!(new_bank.parent_slot(), new_parent_slot);
-        assert_eq!(
-            new_bank.entry_bytes_budget().consumed(),
-            ENTRY_BYTES_CONSUMED_BEFORE_HANDOVER
-        );
-        assert!(
-            new_bank
-                .entry_bytes_budget()
-                .reserve(new_bank.max_entry_bytes_per_slot() - ENTRY_BYTES_CONSUMED_BEFORE_HANDOVER)
-                .is_ok()
-        );
-        assert!(new_bank.entry_bytes_budget().reserve(1).is_err());
         assert_eq!(new_bank.parent().unwrap().bank_id(), new_parent_bank_id);
         assert_eq!(
             ctx.poh_recorder.read().unwrap().start_bank_id(),
