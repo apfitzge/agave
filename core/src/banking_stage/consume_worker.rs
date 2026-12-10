@@ -792,7 +792,7 @@ pub(crate) mod external {
 
             fn enable_execution(&mut self) {
                 self.set_active_bank();
-                self.record_receiver.restart(self.bank.bank_id());
+                self.record_receiver.restart(&self.bank);
             }
 
             fn send_message(&mut self, message: PackToExecutionWorkerMessage) {
@@ -2599,7 +2599,7 @@ mod tests {
             None,
             None,
         )));
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(bank);
 
         let pubkey1 = Pubkey::new_unique();
 
@@ -2653,7 +2653,7 @@ mod tests {
             None,
             None,
         )));
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(bank);
 
         let pubkey1 = Pubkey::new_unique();
         let pubkey2 = Pubkey::new_unique();
@@ -2711,7 +2711,7 @@ mod tests {
             None,
             None,
         )));
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(bank);
 
         let pubkey1 = Pubkey::new_unique();
         let pubkey2 = Pubkey::new_unique();
@@ -2792,7 +2792,7 @@ mod tests {
             None,
             None,
         )));
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(bank);
         assert!(bank.slot() > 0);
         assert!(bank.epoch() > 0);
 

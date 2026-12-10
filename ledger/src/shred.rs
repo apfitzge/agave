@@ -58,7 +58,7 @@ use {
     self::traits::{Shred as _, ShredData as _},
     crate::shred::payload::PayloadMutGuard,
     agave_shred_wire_format::{
-        constants::{DATA_SHREDS_PER_FEC_BLOCK, MerkleProofEntry},
+        constants::{CODING_SHREDS_PER_FEC_BLOCK, DATA_SHREDS_PER_FEC_BLOCK, MerkleProofEntry},
         error::ParseError,
     },
     bitflags::bitflags,
@@ -119,6 +119,12 @@ pub const MAX_CODE_SHREDS_PER_SLOT: usize = DEFAULT_MAX_CODE_SHREDS_PER_SLOT as 
 
 pub const MAX_FEC_SETS_PER_SLOT: u32 =
     MAX_DATA_SHREDS_PER_SLOT as u32 / DATA_SHREDS_PER_FEC_BLOCK as u32;
+
+/// Count the complete 32:32 FEC sets that fit under both shred limits.
+pub fn max_fec_sets_for_shred_limits(max_data_shreds: u32, max_code_shreds: u32) -> u32 {
+    (max_data_shreds / DATA_SHREDS_PER_FEC_BLOCK as u32)
+        .min(max_code_shreds / CODING_SHREDS_PER_FEC_BLOCK as u32)
+}
 
 /// Rewrites the Merkle proof height of the serialized shred in `payload`,
 /// leaving its signature stale; the caller re-signs if the shred has to verify.

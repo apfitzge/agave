@@ -698,7 +698,7 @@ mod tests {
         poh_recorder.set_bank_for_test(bank.clone());
 
         let (record_sender, mut record_receiver) = record_channels(false);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
 
         (
             Arc::new(RwLock::new(poh_recorder)),
@@ -1012,7 +1012,7 @@ mod tests {
 
         let (record_sender, mut record_receiver) = record_channels(false);
         let recorder = TransactionRecorder::new(record_sender);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
 
         let pubkey = solana_pubkey::new_rand();
         let keypair2 = Keypair::new();

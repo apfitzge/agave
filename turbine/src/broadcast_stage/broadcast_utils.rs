@@ -334,7 +334,7 @@ mod tests {
         let (genesis_config, bank, tx) = setup_test();
         let (s, r) = bounded(2);
         let (record_sender, mut record_receiver) = record_channels(false);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
         s.send((bank.clone(), (RecorderMessage::SlotStart, 0)))
             .unwrap();
 
@@ -377,7 +377,7 @@ mod tests {
         let bank = Arc::new(Bank::new_from_parent(bank0, SlotLeader::default(), 1));
         let (s, r) = bounded(8);
         let (record_sender, mut record_receiver) = record_channels(false);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
         let first = Entry::new(&genesis_config.hash(), 1, vec![tx.clone()]);
         let mut last_hash = first.hash;
         let second = oversized_entry(&mut last_hash, &tx);

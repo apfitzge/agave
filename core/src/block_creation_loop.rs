@@ -1489,7 +1489,7 @@ fn create_and_insert_leader_bank(
     // Insert the bank
     let tpu_bank = ctx.bank_forks_controller.insert_bank(tpu_bank)?;
 
-    let bank_id = tpu_bank.bank_id();
+    let bank = tpu_bank.clone_without_scheduler();
 
     // Tell broadcast to produce the header
     let send_result = ctx
@@ -1504,7 +1504,7 @@ fn create_and_insert_leader_bank(
 
     // Wakeup banking stage
     ctx.record_buffer.reset();
-    ctx.record_receiver.restart(bank_id);
+    ctx.record_receiver.restart(&bank);
 
     info!(
         "{}: new fork:{} parent:{} (leader) root:{}",

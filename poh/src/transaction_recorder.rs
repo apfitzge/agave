@@ -70,7 +70,11 @@ impl TransactionRecorder {
                 Ok(starting_index) => {
                     starting_transaction_index = starting_index;
                 }
-                Err(RecordSenderError::InactiveBankId | RecordSenderError::Shutdown) => {
+                Err(
+                    RecordSenderError::InactiveBankId
+                    | RecordSenderError::Shutdown
+                    | RecordSenderError::FecLimitReached,
+                ) => {
                     return RecordTransactionsSummary {
                         record_transactions_timings,
                         result: Err(PohRecorderError::MaxHeightReached),

@@ -648,7 +648,7 @@ mod tests {
 
         let (record_sender, mut record_receiver) = record_channels(false);
         let recorder = TransactionRecorder::new(record_sender);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
 
         let committer = Committer::new(transaction_status_sender, None);
         let consumer = Consumer::new(committer, recorder, None);
@@ -670,7 +670,7 @@ mod tests {
 
         let (record_sender, mut record_receiver) = record_channels(false);
         let recorder = TransactionRecorder::new(record_sender);
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
 
         let committer = Committer::new(None, None);
         let consumer = Consumer::new(committer, recorder, None);
@@ -1535,7 +1535,7 @@ mod tests {
             .clone_without_scheduler();
 
         record_receiver.shutdown();
-        record_receiver.restart(bank.bank_id());
+        record_receiver.restart(&bank);
 
         let message = VersionedMessage::V0(v0::Message {
             header: MessageHeader {
