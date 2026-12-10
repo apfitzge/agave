@@ -328,6 +328,150 @@ mod tests {
     }
 
     #[test]
+    fn test_fec_admission_matches_shreds_at_slot_limit() {
+        use {
+            solana_entry::block_component::{
+                BlockFooterV1, BlockHeaderV1, MAX_BLOCK_USER_AGENT_LEN, UpdateParentV1,
+                VersionedBlockMarker,
+            },
+            solana_keypair::Keypair,
+            solana_ledger::shred::Shredder,
+            solana_poh::{
+                poh_recorder::Record,
+                record_channels::{OrderedMessage, RecordBuffer, record_channels},
+            },
+        };
+
+        let (genesis, parent, mut tx) = setup_test();
+        let bank = Arc::new(Bank::new_from_parent(parent, SlotLeader::default(), 1));
+        let small = Entry::new(&genesis.hash(), 1, vec![tx.clone()]);
+        let small_size = serialized_size(&small).unwrap();
+        tx.message.instructions[0].data.resize(63 * 1024, 0);
+        let large_size = serialized_size(&Entry::new(&small.hash, 1, vec![tx.clone()])).unwrap();
+        let padding = (64_u64 * 1024).checked_sub(large_size).unwrap();
+        tx.message.instructions[0]
+            .data
+            .resize((63 * 1024_usize).wrapping_add(padding as usize), 0);
+        let large = Entry::new(&small.hash, 1, vec![tx]);
+        let large_size = serialized_size(&large).unwrap();
+        assert_eq!(large_size, 64 * 1024);
+
+        let (record_sender, mut record_receiver) = record_channels(false);
+        record_receiver.restart(&bank);
+        let submit = |entry: &Entry, size| match record_sender.try_send(Record::new(
+            entry.hash,
+            entry.transactions.clone(),
+            bank.bank_id(),
+            size,
+        )) {
+            Ok(_) => true,
+            Err(RecordSenderError::FecLimitReached) => false,
+            Err(err) => panic!("unexpected reservation failure: {err:?}"),
+        };
+
+        assert!(submit(&large, large_size));
+        // Request the same ordered boundary used by broadcast's timeout.
+        record_sender.try_end_batch(bank.bank_id()).unwrap();
+        assert!(submit(&large, large_size));
+        while submit(&large, large_size) {}
+        record_sender.try_end_batch(bank.bank_id()).unwrap();
+        // Use any sets left over after rejecting the large entry.
+        while submit(&small, small_size) {
+            record_sender.try_end_batch(bank.bank_id()).unwrap();
+        }
+
+        let (s, r) = crossbeam_channel::unbounded();
+        let send = |message, tick_height| s.send((bank.clone(), (message, tick_height))).unwrap();
+        let tick_height = bank.tick_height();
+        send(
+            RecorderMessage::Marker(VersionedBlockMarker::from_block_header(BlockHeaderV1 {
+                parent_slot: bank.parent_slot(),
+                parent_block_id: BlockId::default(),
+            })),
+            tick_height,
+        );
+        let mut update_parent = Some(VersionedBlockMarker::from_update_parent(UpdateParentV1 {
+            new_parent_slot: bank.parent_slot(),
+            new_parent_block_id: BlockId::new_unique(),
+        }));
+
+        record_receiver.shutdown();
+        for message in RecordBuffer::default().drain_after_shutdown(&record_receiver) {
+            match message {
+                OrderedMessage::Record { record, ends_batch } => {
+                    send(
+                        RecorderMessage::Entry(Entry {
+                            num_hashes: 1,
+                            hash: record.mixin,
+                            transactions: record.transactions,
+                        }),
+                        tick_height,
+                    );
+                    if ends_batch {
+                        send(RecorderMessage::EndBatch, tick_height);
+                    }
+                }
+                OrderedMessage::EndBatch { .. } => {
+                    send(RecorderMessage::EndBatch, tick_height);
+                    if let Some(marker) = update_parent.take() {
+                        send(RecorderMessage::Marker(marker), tick_height);
+                    }
+                }
+            }
+        }
+        send(
+            RecorderMessage::Marker(VersionedBlockMarker::from_block_footer(BlockFooterV1 {
+                bank_hash: Hash::default(),
+                block_producer_time_nanos: 0,
+                block_user_agent: vec![b'a'; MAX_BLOCK_USER_AGENT_LEN],
+                block_final_cert: None,
+                skip_reward_cert: None,
+                notar_reward_cert: None,
+            })),
+            tick_height,
+        );
+        let final_tick_height = bank.max_tick_height();
+        send(
+            RecorderMessage::Entry(Entry::new(&small.hash, 1, vec![])),
+            final_tick_height,
+        );
+        send(RecorderMessage::EndBatch, final_tick_height);
+
+        let shredder = Shredder::new(bank.slot(), bank.parent_slot(), 0, 0).unwrap();
+        let keypair = Keypair::new();
+        let mut state = ReceiveState::default();
+        let mut stats = ProcessShredsStats::default();
+        let mut data_shreds = 0_u32;
+        let mut code_shreds = 0_u32;
+        let mut merkle_root = Hash::default();
+        while !r.is_empty() {
+            let result = recv_slot_components(&r, &mut state, &mut stats, None).unwrap();
+            let is_final_tick = result.last_tick_height == final_tick_height;
+            let shreds = shredder.make_merkle_shreds_from_component(
+                &keypair,
+                &result.component.unwrap(),
+                is_final_tick,
+                merkle_root,
+                data_shreds,
+                code_shreds,
+                &mut stats,
+            );
+            assert_eq!(shreds.iter().any(shred::Shred::last_in_slot), is_final_tick);
+            merkle_root = shreds.last().unwrap().merkle_root().unwrap();
+            for shred in shreds {
+                let count = if shred.is_data() {
+                    &mut data_shreds
+                } else {
+                    &mut code_shreds
+                };
+                *count = count.wrapping_add(1);
+            }
+        }
+        assert_eq!(data_shreds, bank.max_data_shreds_per_slot());
+        assert_eq!(code_shreds, bank.max_code_shreds_per_slot());
+    }
+
+    #[test]
     fn test_slot_start_requests_end_batch_before_first_entry() {
         use solana_poh::record_channels::{OrderedMessage, RecordBuffer, record_channels};
 
