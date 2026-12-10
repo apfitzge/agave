@@ -13,6 +13,7 @@ use std::sync::{
 use {
     crate::poh_recorder::Record,
     crossbeam_channel::{Receiver, Sender, TryRecvError, bounded},
+    solana_clock::Slot,
     solana_ledger::shred::{get_data_shred_bytes_per_batch_typical, max_fec_sets_for_shred_limits},
     solana_runtime::bank::{Bank, BankId},
 };
@@ -60,6 +61,7 @@ pub fn record_channels(track_transaction_indexes: bool) -> (RecordSender, Record
             transaction_indexes: transaction_indexes.clone(),
         },
         RecordReceiver {
+            slot: None,
             active_senders,
             bank_id_allowed_insertions,
             receiver,
@@ -245,6 +247,8 @@ pub struct ReservedMessage {
 /// The receiver can shutdown the channel, preventing any further sends,
 /// and can restart the channel for a new bank id, re-enabling sends.
 pub struct RecordReceiver {
+    /// Slot whose remaining FEC capacity is stored in the packed state.
+    slot: Option<Slot>,
     /// Maximum number of records that may be reserved for the active bank.
     capacity: u64,
     /// Senders taking a reservation snapshot or publishing a reserved record.
@@ -284,15 +288,24 @@ impl RecordReceiver {
             bank.max_data_shreds_per_slot(),
             bank.max_code_shreds_per_slot(),
         );
-        self.restart_with_fec_limit(bank.bank_id(), fec_limit);
+        self.restart_with_fec_limit(bank.slot(), bank.bank_id(), fec_limit);
     }
 
-    fn restart_with_fec_limit(&mut self, bank_id: BankId, fec_limit: u32) {
+    fn restart_with_fec_limit(&mut self, slot: Slot, bank_id: BankId, fec_limit: u32) {
         assert!(self.is_shutdown_and_drained());
         assert!(self.receiver.is_empty());
-        let fec_sets_remaining = u64::from(fec_limit)
-            .checked_sub(RESERVED_FEC_SETS)
-            .expect("slot must have room for the markers and final tick");
+        let fec_sets_remaining = if self.slot == Some(slot) {
+            // The old bank's entries still occupy shreds after UpdateParent.
+            BankIdAllowedInsertions::fec_sets_remaining(
+                self.bank_id_allowed_insertions
+                    .packed
+                    .load(Ordering::Acquire),
+            )
+        } else {
+            u64::from(fec_limit)
+                .checked_sub(RESERVED_FEC_SETS)
+                .expect("slot must have room for the markers and final tick")
+        };
 
         // Reset transaction indexes if tracking them - BEFORE allowing new insertions.
         let transaction_indexes_lock =
@@ -319,6 +332,7 @@ impl RecordReceiver {
             BankIdAllowedInsertions::encoded_value(self.capacity, 0, fec_sets_remaining, 0),
             Ordering::Release,
         );
+        self.slot = Some(slot);
 
         // Sender pins acquire both new values through this release.
         self.active_senders
@@ -632,6 +646,10 @@ mod tests {
     const TEST_TRANSACTION_FEC_LIMIT: u64 =
         (MAX_FEC_SETS_PER_SLOT as u64).wrapping_sub(RESERVED_FEC_SETS);
 
+    pub(super) fn restart_for_test(receiver: &mut RecordReceiver, bank_id: BankId) {
+        receiver.restart_with_fec_limit(u64::from(bank_id), bank_id, MAX_FEC_SETS_PER_SLOT);
+    }
+
     pub(super) fn test_record(bank_id: BankId, num_transactions: usize) -> Record {
         // These synthetic records exercise channel ordering and capacity.
         Record::new(
@@ -653,7 +671,7 @@ mod tests {
         ));
 
         // Restart for bank_id 1.
-        receiver.restart_with_fec_limit(BankId::new(1), MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, BankId::new(1));
 
         // Record for bank_id 0 fails.
         assert!(matches!(
@@ -708,7 +726,7 @@ mod tests {
     fn test_reservation_sequence_wraps_without_losing_credits() {
         let (sender, mut receiver) = record_channels(false);
         let bank_id = BankId::new(u64::MAX);
-        receiver.restart_with_fec_limit(bank_id, MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, bank_id);
         assert!(matches!(
             sender.try_send(test_record(BankId::new(u64::MAX >> 1), 1)),
             Err(RecordSenderError::InactiveBankId)
@@ -743,7 +761,7 @@ mod tests {
     fn test_reservation_charges_fec_sets_from_entry_bytes() {
         let (sender, mut receiver) = record_channels(false);
         let bank_id = BankId::FIRST;
-        receiver.restart_with_fec_limit(bank_id, MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, bank_id);
         let packed = &sender.bank_id_allowed_insertions.packed;
         let cases = [
             // Keep the batch open at the cutoff. One more byte puts padding below it.
@@ -804,7 +822,16 @@ mod tests {
             BankIdAllowedInsertions::fec_fullness(state),
             expected_fec_fullness
         );
-        receiver.restart_with_fec_limit(BankId::new(1), MAX_FEC_SETS_PER_SLOT);
+        receiver.restart_with_fec_limit(0, BankId::new(1), MAX_FEC_SETS_PER_SLOT);
+        let replacement_state = packed.load(Ordering::Acquire);
+        assert_eq!(
+            BankIdAllowedInsertions::fec_sets_remaining(replacement_state),
+            BankIdAllowedInsertions::fec_sets_remaining(state)
+        );
+        assert_eq!(BankIdAllowedInsertions::fec_fullness(replacement_state), 0);
+
+        receiver.shutdown();
+        restart_for_test(&mut receiver, BankId::new(2));
         let state = packed.load(Ordering::Acquire);
         assert_eq!(
             BankIdAllowedInsertions::fec_sets_remaining(state),
@@ -817,7 +844,7 @@ mod tests {
     fn test_fec_limit_rejects_without_spending_a_reservation() {
         let (sender, mut receiver) = record_channels(false);
         let bank_id = BankId::FIRST;
-        receiver.restart_with_fec_limit(bank_id, (RESERVED_FEC_SETS as u32).wrapping_add(1));
+        receiver.restart_with_fec_limit(0, bank_id, (RESERVED_FEC_SETS as u32).wrapping_add(1));
         let record = |entry_bytes| {
             Record::new(
                 Hash::default(),
@@ -855,7 +882,7 @@ mod tests {
     fn test_end_batch_is_ordered_after_unpublished_records() {
         let (sender, mut receiver) = record_channels(false);
         let bank_id = BankId::FIRST;
-        receiver.restart_with_fec_limit(bank_id, MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, bank_id);
 
         let (sequence, ends_batch) = sender.reserve(bank_id, TEST_ENTRY_BYTES).unwrap().unwrap();
         sender.try_end_batch(bank_id).unwrap();
@@ -899,7 +926,7 @@ mod tests {
     fn test_delayed_publication_at_sequence_wrap_retains_credits() {
         let (sender, mut receiver) = record_channels(false);
         let bank_id = BankId::FIRST;
-        receiver.restart_with_fec_limit(bank_id, MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, bank_id);
         let mut buffer = RecordBuffer::default();
 
         for _ in 0..BankIdAllowedInsertions::SEQUENCE_MASK {
@@ -960,7 +987,7 @@ mod tests {
         ));
 
         // Restart for bank_id 1.
-        receiver.restart_with_fec_limit(BankId::new(1), MAX_FEC_SETS_PER_SLOT);
+        restart_for_test(&mut receiver, BankId::new(1));
 
         // Record for bank_id 0 fails.
         assert!(matches!(
@@ -988,7 +1015,7 @@ mod tests {
 mod shuttle_tests {
     use {
         super::{
-            tests::{TEST_ENTRY_BYTES, test_record},
+            tests::{TEST_ENTRY_BYTES, restart_for_test, test_record},
             *,
         },
         solana_runtime::bank::BankIdGenerator,
@@ -1000,7 +1027,7 @@ mod shuttle_tests {
             || {
                 let (sender, mut receiver) = record_channels(false);
                 let packed = &sender.bank_id_allowed_insertions.packed;
-                receiver.restart_with_fec_limit(BankId::FIRST, MAX_FEC_SETS_PER_SLOT);
+                restart_for_test(&mut receiver, BankId::FIRST);
 
                 // Pause a sender after reading an open snapshot, before its CAS.
                 sender.active_senders.fetch_add(1, Ordering::AcqRel);
@@ -1018,7 +1045,7 @@ mod shuttle_tests {
                 );
                 let next_bank = BankId::new(1);
                 let restart = shuttle::thread::spawn(move || {
-                    receiver.restart_with_fec_limit(next_bank, MAX_FEC_SETS_PER_SLOT);
+                    restart_for_test(&mut receiver, next_bank);
                     receiver
                 });
                 while sender.active_senders.load(Ordering::Acquire) & RESERVATIONS_BLOCKED == 0 {
@@ -1085,14 +1112,14 @@ mod shuttle_tests {
                 // for a bank_id that has already been completed.
                 let bank_ids = BankIdGenerator::default();
                 let mut current_bank_id = bank_ids.next();
-                receiver.restart_with_fec_limit(current_bank_id, MAX_FEC_SETS_PER_SLOT);
+                restart_for_test(&mut receiver, current_bank_id);
                 let mut receives = 0;
                 let mut record_buffer = RecordBuffer::default();
                 while receives < ITERATIONS_PER_RUN {
                     if receiver.is_shutdown_and_drained() {
                         current_bank_id = bank_ids.next();
                         record_buffer.reset();
-                        receiver.restart_with_fec_limit(current_bank_id, MAX_FEC_SETS_PER_SLOT);
+                        restart_for_test(&mut receiver, current_bank_id);
                     }
 
                     if let Ok(message) = record_buffer.try_recv(&receiver) {
@@ -1115,7 +1142,7 @@ mod shuttle_tests {
         shuttle::check_random(
             || {
                 let (sender, mut receiver) = record_channels(false);
-                receiver.restart_with_fec_limit(BankId::new(0), MAX_FEC_SETS_PER_SLOT);
+                restart_for_test(&mut receiver, BankId::new(0));
 
                 {
                     let sender = sender.clone();
@@ -1143,7 +1170,7 @@ mod shuttle_tests {
         shuttle::check_random(
             || {
                 let (sender, mut receiver) = record_channels(false);
-                receiver.restart_with_fec_limit(BankId::new(0), MAX_FEC_SETS_PER_SLOT);
+                restart_for_test(&mut receiver, BankId::new(0));
 
                 // Pause a sender between reservation and publication.
                 let (sequence, ends_batch) = sender
