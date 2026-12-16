@@ -5358,6 +5358,14 @@ mod tests {
             v1::TransactionConfig::empty(),
         ).unwrap()
     ); "v1 message")]
+    #[test_case(VersionedMessage::V2(
+        v1::Message::try_compile_with_config(
+            &Pubkey::new_unique(),
+            &[],
+            Hash::new_unique(),
+            v1::TransactionConfig::empty(),
+        ).unwrap()
+    ); "v2 message")]
     fn test_get_fee_for_versioned_message_sends_properly_serialized_message(
         message: VersionedMessage,
     ) {
@@ -5451,8 +5459,9 @@ mod tests {
         assert_eq!(value, response.value);
     }
 
-    #[test]
-    fn test_send_transaction_v1() {
+    #[test_case(VersionedMessage::V1; "v1")]
+    #[test_case(VersionedMessage::V2; "v2")]
+    fn test_send_versioned_transaction(version: fn(v1::Message) -> VersionedMessage) {
         let rpc_client = RpcClient::new_mock("succeeds".to_string());
 
         let key = Keypair::new();
@@ -5460,7 +5469,7 @@ mod tests {
         let blockhash = Hash::default();
         let ix = system_instruction::transfer(&key.pubkey(), &to, 50);
         let tx = VersionedTransaction::try_new(
-            VersionedMessage::V1(
+            version(
                 v1::Message::try_compile_with_config(
                     &key.pubkey(),
                     &[ix],
@@ -5473,17 +5482,27 @@ mod tests {
         )
         .unwrap();
 
-        let signature = rpc_client.send_transaction(&tx);
-        assert_eq!(signature.unwrap(), tx.index_key().unwrap());
+        let signature = *tx.signatures.first().unwrap().as_ed25519().unwrap();
+        let padded_id = solana_transaction::txid::index_key(&tx.message.hash());
+        let (expected, wrong) = match tx.message {
+            VersionedMessage::V1(_) => (signature, padded_id),
+            VersionedMessage::V2(_) => (padded_id, signature),
+            _ => unreachable!(),
+        };
+        assert_eq!(rpc_client.send_transaction(&tx).unwrap(), expected);
 
         let rpc_client = RpcClient::new_mock("fails".to_string());
 
         let signature = rpc_client.send_transaction(&tx);
         assert!(signature.is_err());
 
-        // Test bad signature returned from rpc node
-        let rpc_client = RpcClient::new_mock("malicious".to_string());
-        let signature = rpc_client.send_transaction(&tx);
-        assert!(signature.is_err());
+        let rpc_client = RpcClient::new_mock_with_mocks(
+            "succeeds".to_string(),
+            [(RpcRequest::SendTransaction, json!(wrong.to_string()))].into(),
+        );
+        assert_matches!(
+            rpc_client.send_transaction(&tx).unwrap_err().kind(),
+            ErrorKind::RpcError(RpcError::RpcRequestError(_))
+        );
     }
 }
