@@ -86,6 +86,7 @@ pub struct FeatureSnapshot {
     pub raise_block_limit_200ms_100m: bool,
     pub increase_tx_v1_account_lock_limit_128: bool,
     pub reject_unregistered_static_syscalls: bool,
+    pub enable_tx_v2: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -199,6 +200,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
             reject_unregistered_static_syscalls: is_active(
                 &reject_unregistered_static_syscalls::ID,
             ),
+            enable_tx_v2: is_active(&enable_tx_v2::ID),
         }
     }
 }
@@ -1693,6 +1695,11 @@ pub mod reject_unregistered_static_syscalls {
     solana_pubkey::declare_id!("H5hLYYo9dfybeLVAyD9zBAf7CdWSqi1MFR9gYba1tWFZ");
 }
 
+pub mod enable_tx_v2 {
+    // Temporary development ID. Replace before cluster activation.
+    solana_pubkey::declare_id!("TxV2Dev111111111111111111111111111111111111");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2847,6 +2854,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             reject_unregistered_static_syscalls::id(),
             "SIMD-0706: Reject unknown syscalls and `sol_alloc_free_`",
         ),
+        (
+            enable_tx_v2::id(),
+            "Enable V2 transactions with typed signatures",
+        ),
         /*************** ADD NEW FEATURES HERE ***************/
         /***** ADD NEW FEATURE BOOL TO `FeatureSnapshot` *****/
     ]
@@ -2887,6 +2898,19 @@ pub static FULL_INFLATION_FEATURE_PAIRS: LazyLock<AHashSet<FullInflationFeatureP
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_enable_tx_v2() {
+        let mut features = FeatureSet::default();
+        assert!(features.inactive().contains(&enable_tx_v2::ID));
+        assert!(!features.snapshot().enable_tx_v2);
+
+        features.activate(&enable_tx_v2::ID, 42);
+        assert!(features.snapshot().enable_tx_v2);
+
+        features.deactivate(&enable_tx_v2::ID);
+        assert!(!features.snapshot().enable_tx_v2);
+    }
 
     #[test]
     fn test_full_inflation_features_enabled_devnet_and_testnet() {
