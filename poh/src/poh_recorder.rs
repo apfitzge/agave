@@ -45,7 +45,7 @@ use {
 /// Sending is intentionally blocking: once a record has been mixed into PoH, its message must not
 /// be dropped. This capacity absorbs transient downstream stalls;
 /// a sustained stall applies backpressure instead of growing memory without bound.
-pub const WORKING_BANK_CHANNEL_CAPACITY: usize = 2048;
+pub const WORKING_BANK_CHANNEL_CAPACITY: usize = 16_384;
 
 /// Try the nonblocking fast path first so saturation is observable, then block
 /// rather than dropping a message that has already been mixed into PoH.
