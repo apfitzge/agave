@@ -21,6 +21,7 @@ use {
         TransactionTokenBalance, TransactionWithStatusMeta, VersionedConfirmedBlock,
         VersionedTransactionWithStatusMeta,
     },
+    solana_typed_signature::TypedSignature,
     std::{
         convert::{TryFrom, TryInto},
         str::FromStr,
@@ -264,7 +265,10 @@ impl TryFrom<generated::ConfirmedTransaction> for TransactionWithStatusMeta {
     type Error = DecodeError;
     fn try_from(value: generated::ConfirmedTransaction) -> std::result::Result<Self, Self::Error> {
         let meta = value.meta.map(|meta| meta.try_into()).transpose()?;
-        let transaction = value.transaction.expect("transaction is required").into();
+        let transaction = value
+            .transaction
+            .expect("transaction is required")
+            .try_into()?;
         Ok(match meta {
             Some(meta) => Self::Complete(VersionedTransactionWithStatusMeta { transaction, meta }),
             None => Self::MissingMetadata(
@@ -291,29 +295,56 @@ impl From<Transaction> for generated::Transaction {
 
 impl From<VersionedTransaction> for generated::Transaction {
     fn from(value: VersionedTransaction) -> Self {
+        let message = generated::Message::from(value.message);
         Self {
-            signatures: value
-                .signatures
-                .into_iter()
-                .map(|signature| signature.signature().into())
-                .collect(),
-            message: Some(value.message.into()),
+            signatures: if message.version == Some(2) {
+                value
+                    .signatures
+                    .prefixed_entries()
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            } else {
+                value
+                    .signatures
+                    .iter()
+                    .map(|signature| signature.signature().into())
+                    .collect()
+            },
+            message: Some(message),
         }
     }
 }
 
-impl From<generated::Transaction> for VersionedTransaction {
-    fn from(value: generated::Transaction) -> Self {
+impl TryFrom<generated::Transaction> for VersionedTransaction {
+    type Error = DecodeError;
+
+    fn try_from(value: generated::Transaction) -> Result<Self, Self::Error> {
+        let message = value.message.ok_or_else(|| DecodeError {
+            bytes: Vec::new(),
+            source: ReadError::Custom("Missing transaction message"),
+        })?;
         let mut transaction = Self {
-            message: value.message.expect("message is required").into(),
+            message: message.try_into()?,
             ..Self::default()
         };
-        for signature in value.signatures {
-            transaction
-                .signatures
-                .push_ed25519(&Signature::try_from(signature).unwrap());
+        for bytes in value.signatures {
+            if matches!(transaction.message, VersionedMessage::V2(_)) {
+                let Ok((signature, [])) = TypedSignature::from_prefixed_bytes(&bytes) else {
+                    return Err(DecodeError {
+                        bytes,
+                        source: ReadError::Custom("Invalid typed signature"),
+                    });
+                };
+                transaction.signatures.push(signature);
+            } else {
+                let signature = Signature::try_from(bytes).map_err(|bytes| DecodeError {
+                    bytes,
+                    source: ReadError::Custom("Invalid Ed25519 signature"),
+                })?;
+                transaction.signatures.push_ed25519(&signature);
+            }
         }
-        transaction
+        Ok(transaction)
     }
 }
 
@@ -349,6 +380,7 @@ impl From<LegacyMessage> for generated::Message {
             versioned: false,
             address_table_lookups: vec![],
             config: None,
+            version: None,
         }
     }
 }
@@ -375,6 +407,7 @@ impl From<v0::Message> for generated::Message {
                 .map(|lookup| lookup.into())
                 .collect(),
             config: None,
+            version: None,
         }
     }
 }
@@ -396,6 +429,7 @@ impl From<v1::Message> for generated::Message {
                 .collect(),
             versioned: true,
             address_table_lookups: vec![],
+            version: None,
             config: Some(generated::TransactionConfig {
                 priority_fee: message.config.priority_fee,
                 compute_unit_limit: message.config.compute_unit_limit,
@@ -412,13 +446,36 @@ impl From<VersionedMessage> for generated::Message {
             VersionedMessage::Legacy(message) => Self::from(message),
             VersionedMessage::V0(message) => Self::from(message),
             VersionedMessage::V1(message) => Self::from(message),
-            VersionedMessage::V2(_) => unreachable!("V2 transactions cannot be committed"),
+            VersionedMessage::V2(message) => Self {
+                version: Some(2),
+                ..Self::from(message)
+            },
         }
     }
 }
 
-impl From<generated::Message> for VersionedMessage {
-    fn from(value: generated::Message) -> Self {
+impl TryFrom<generated::Message> for VersionedMessage {
+    type Error = DecodeError;
+
+    fn try_from(value: generated::Message) -> Result<Self, Self::Error> {
+        // Historically only V1 stored a config, and V0 set the versioned flag.
+        let version = match value.version {
+            None if value.config.is_some() => Some(1),
+            None if value.versioned => Some(0),
+            version => version,
+        };
+        match version {
+            None | Some(0) if value.config.is_none() => {}
+            Some(1 | 2) if value.config.is_some() => {}
+            _ => {
+                return Err(DecodeError {
+                    bytes: Vec::new(),
+                    source: ReadError::Custom(
+                        "Unsupported message version or invalid transaction config",
+                    ),
+                });
+            }
+        }
         let header = value.header.expect("header is required").into();
         let account_keys = value
             .account_keys
@@ -430,11 +487,9 @@ impl From<generated::Message> for VersionedMessage {
             .unwrap();
         let instructions = value.instructions.into_iter().map(|ix| ix.into()).collect();
 
-        // `config` is written only for V1 messages, whose lifetime specifier travels in
-        // `recent_blockhash` and which have no address table lookups. It has to be checked before
-        // `versioned`, which is true for V0 *and* V1 and so cannot tell them apart on its own.
+        // V1 and V2 always carry a config, even when all its fields are unset.
         if let Some(config) = value.config {
-            return Self::V1(v1::Message {
+            let message = v1::Message {
                 header,
                 config: v1::TransactionConfig {
                     priority_fee: config.priority_fee,
@@ -445,6 +500,11 @@ impl From<generated::Message> for VersionedMessage {
                 lifetime_specifier: recent_blockhash,
                 account_keys,
                 instructions,
+            };
+            return Ok(if version == Some(2) {
+                Self::V2(message)
+            } else {
+                Self::V1(message)
             });
         }
 
@@ -454,7 +514,7 @@ impl From<generated::Message> for VersionedMessage {
             .map(|lookup| lookup.into())
             .collect();
 
-        if !value.versioned {
+        Ok(if version.is_none() {
             Self::Legacy(LegacyMessage {
                 header,
                 account_keys,
@@ -469,7 +529,7 @@ impl From<generated::Message> for VersionedMessage {
                 instructions,
                 address_table_lookups,
             })
-        }
+        })
     }
 }
 
@@ -1418,8 +1478,12 @@ mod test {
         }]
     }
 
-    fn round_trip(message: VersionedMessage) -> VersionedMessage {
-        VersionedMessage::from(generated::Message::from(message))
+    fn assert_pre_v2_round_trip(message: VersionedMessage) {
+        let tx = VersionedTransaction::new_unsigned(message);
+        let stored = generated::Transaction::from(tx.clone());
+        assert_eq!(stored.message.as_ref().unwrap().version, None);
+        assert_eq!(stored.signatures, [vec![0; 64]]);
+        assert_eq!(VersionedTransaction::try_from(stored).unwrap(), tx);
     }
 
     #[test]
@@ -2160,6 +2224,76 @@ mod test {
     }
 
     #[test]
+    fn v2_transaction_round_trips_mixed_signatures() {
+        use {prost::Message, solana_typed_signature::SignatureScheme};
+
+        let mut tx = VersionedTransaction {
+            message: VersionedMessage::V2(v1::Message {
+                header: MessageHeader {
+                    num_required_signatures: 2,
+                    ..header()
+                },
+                config: v1::TransactionConfig::empty(),
+                lifetime_specifier: Hash::new_unique(),
+                account_keys: account_keys(),
+                instructions: instructions(),
+            }),
+            ..VersionedTransaction::default()
+        };
+        tx.signatures.push_ed25519(&Signature::from([1; 64]));
+        const SCHEME: SignatureScheme = SignatureScheme::MlDsa44;
+        tx.signatures
+            .push_parts(
+                SCHEME,
+                42,
+                &[2; SCHEME.public_key_len()],
+                &[3; SCHEME.signature_len()],
+            )
+            .unwrap();
+
+        let bytes = generated::Transaction::from(tx.clone()).encode_to_vec();
+        let stored = generated::Transaction::decode(bytes.as_slice()).unwrap();
+        assert_eq!(stored.message.as_ref().unwrap().version, Some(2));
+        assert!(
+            stored
+                .signatures
+                .iter()
+                .map(Vec::as_slice)
+                .eq(tx.signatures.prefixed_entries())
+        );
+        assert_eq!(VersionedTransaction::try_from(stored).unwrap(), tx);
+    }
+
+    #[test]
+    fn reject_unknown_message_version() {
+        let mut message = generated::Message::from(v1::Message {
+            header: header(),
+            config: v1::TransactionConfig::empty(),
+            lifetime_specifier: Hash::new_unique(),
+            account_keys: account_keys(),
+            instructions: instructions(),
+        });
+        message.version = Some(3);
+        assert!(VersionedMessage::try_from(message).is_err());
+    }
+
+    #[test]
+    fn v2_rejects_truncated_or_trailing_signature_bytes() {
+        let tx = VersionedTransaction::new_unsigned(VersionedMessage::V2(v1::Message {
+            header: header(),
+            config: v1::TransactionConfig::empty(),
+            lifetime_specifier: Hash::new_unique(),
+            account_keys: account_keys(),
+            instructions: instructions(),
+        }));
+        let mut stored = generated::Transaction::from(tx);
+        stored.signatures[0].push(0);
+        assert!(VersionedTransaction::try_from(stored.clone()).is_err());
+        stored.signatures[0].truncate(64);
+        assert!(VersionedTransaction::try_from(stored).is_err());
+    }
+
+    #[test]
     fn legacy_message_round_trips() {
         let message = VersionedMessage::Legacy(LegacyMessage {
             header: header(),
@@ -2167,7 +2301,7 @@ mod test {
             recent_blockhash: Hash::new_unique(),
             instructions: instructions(),
         });
-        assert_eq!(round_trip(message.clone()), message);
+        assert_pre_v2_round_trip(message);
     }
 
     #[test]
@@ -2183,7 +2317,7 @@ mod test {
                 readonly_indexes: vec![3],
             }],
         });
-        assert_eq!(round_trip(message.clone()), message);
+        assert_pre_v2_round_trip(message);
     }
 
     /// `versioned` is true for V0 and V1 alike, so a V1 message is only recognisable by the
@@ -2202,7 +2336,7 @@ mod test {
             account_keys: account_keys(),
             instructions: instructions(),
         });
-        assert_eq!(round_trip(message.clone()), message);
+        assert_pre_v2_round_trip(message);
     }
 
     /// A V1 message may request nothing at all — an empty config mask is legal, and must still be
@@ -2216,6 +2350,6 @@ mod test {
             account_keys: account_keys(),
             instructions: instructions(),
         });
-        assert_eq!(round_trip(message.clone()), message);
+        assert_pre_v2_round_trip(message);
     }
 }

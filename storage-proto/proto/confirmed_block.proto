@@ -19,6 +19,7 @@ message ConfirmedTransaction {
 }
 
 message Transaction {
+    // Raw Ed25519 signatures through V1, scheme-prefixed SDK entries for V2.
     repeated bytes signatures = 1;
     Message message = 2;
 }
@@ -31,6 +32,8 @@ message Message {
     bool versioned = 5;
     repeated MessageAddressTableLookup address_table_lookups = 6;
     TransactionConfig config = 7;
+    // Written starting with V2. Older records use versioned and config.
+    optional uint32 version = 8;
 }
 
 message MessageHeader {

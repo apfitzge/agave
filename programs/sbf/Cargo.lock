@@ -9144,6 +9144,7 @@ dependencies = [
  "solana-transaction-context",
  "solana-transaction-error",
  "solana-transaction-status",
+ "solana-typed-signature",
  "thiserror 2.0.21",
  "tonic-prost-build",
  "wincode",
