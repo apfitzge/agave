@@ -789,7 +789,7 @@ mod tests {
                 .state;
         let (transaction, max_age) = state.take_transaction_for_scheduling();
         let (sender, mut receiver) = record_channels(false);
-        receiver.restart(execution_bank.bank_id());
+        receiver.restart(&execution_bank);
         let consumer = Consumer::new(
             Committer::new(None, None),
             TransactionRecorder::new(sender),
@@ -817,7 +817,7 @@ mod tests {
                 results.as_slice(),
                 [CommitTransactionDetails::Committed { result: Ok(()), .. }]
             );
-            let record = receiver.drain().next().unwrap();
+            let record = receiver.drain().next().unwrap().record;
             assert_eq!(record.transactions.as_slice(), slice::from_ref(&tx));
         } else {
             assert_matches!(
