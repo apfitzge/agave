@@ -7248,23 +7248,55 @@ pub mod tests {
             Some(TransactionConfirmationStatus::Confirmed)
         );
 
-        let get_transaction = || -> Option<EncodedConfirmedTransactionWithStatusMeta> {
-            parse_success_result(rpc.handle_request_sync(create_test_request(
+        let get_transaction = |encoding: &str, max_version: u8| {
+            rpc.handle_request_sync(create_test_request(
                 "getTransaction",
                 Some(json!([signature, {
                     "commitment": "confirmed",
-                    "encoding": "base64",
-                    "maxSupportedTransactionVersion": 2,
+                    "encoding": encoding,
+                    "maxSupportedTransactionVersion": max_version,
                 }])),
-            )))
+            ))
         };
+        assert_eq!(
+            parse_failure_response(get_transaction("base64", 1)).0,
+            JSON_RPC_SERVER_ERROR_UNSUPPORTED_TRANSACTION_VERSION
+        );
+        for encoding in ["base58", "binary"] {
+            assert_eq!(
+                parse_failure_response(get_transaction(encoding, 2)).0,
+                ErrorCode::InvalidParams.code()
+            );
+        }
+
+        let signatures = json!([
+            bs58::encode(tx.signatures.prefixed_entries().next().unwrap()).into_string(),
+            bs58::encode(tx.signatures.iter().nth(1).unwrap().signature()).into_string(),
+        ]);
+        let payer_address = payer.address().to_string();
+        for encoding in ["json", "jsonParsed"] {
+            let result: Value = parse_success_result(get_transaction(encoding, 2));
+            assert_eq!(result["version"], 2);
+            assert_eq!(result["transaction"]["signatures"], signatures);
+            let message = &result["transaction"]["message"];
+            assert_eq!(message["transactionConfig"]["computeUnitLimit"], 10_000);
+            let fee_payer = &message["accountKeys"][0];
+            if encoding == "jsonParsed" {
+                assert_eq!(fee_payer["pubkey"], payer_address);
+                assert_eq!(fee_payer["signer"], true);
+            } else {
+                assert_eq!(fee_payer, &payer_address);
+            }
+        }
+
         let address_history = || -> Vec<RpcConfirmedTransactionStatusWithSignature> {
             parse_success_result(rpc.handle_request_sync(create_test_request(
                 "getSignaturesForAddress",
                 Some(json!([payer.address().to_string(), {"commitment": "confirmed"}])),
             )))
         };
-        let stored = get_transaction().unwrap();
+        let stored: EncodedConfirmedTransactionWithStatusMeta =
+            parse_success_result(get_transaction("base64", 2));
         assert_eq!(stored.slot, bank.slot());
         assert_eq!(stored.transaction_index, Some(0));
         assert_eq!(
@@ -7280,7 +7312,7 @@ pub mod tests {
         rpc.blockstore
             .purge_transaction_history_for_slot_exact(bank.slot())
             .unwrap();
-        assert!(get_transaction().is_none());
+        assert!(parse_success_result::<Value>(get_transaction("base64", 2)).is_null());
         assert!(address_history().is_empty());
     }
 
