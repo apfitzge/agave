@@ -8552,25 +8552,52 @@ fn test_verify_and_hash_transaction_sig_len() {
     );
 }
 
-#[test]
-fn test_v2_execution_disabled() {
-    let GenesisConfigInfo {
-        mut genesis_config, ..
-    } = create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
-    activate_all_features(&mut genesis_config);
-    let bank = Bank::new_for_tests(&genesis_config);
+#[test_case(MAX_V1_TRANSACTION_SIZE, true; "4096 bytes")]
+#[test_case(MAX_V1_TRANSACTION_SIZE + 1, false; "4097 bytes")]
+#[test_case(MAX_V1_TRANSACTION_SIZE_SIMD_0742, false; "8192 bytes")]
+fn test_v2_transaction_limits(size: usize, fits_initial_limit: bool) {
+    let GenesisConfigInfo { genesis_config, .. } =
+        create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
+    let mut bank = Bank::new_for_tests(&genesis_config);
     let tx = crate::test_utils::signed_transaction_with_size(
         TransactionVersion::V2,
-        MAX_V1_TRANSACTION_SIZE,
+        size,
         &Keypair::new(),
         Pubkey::new_unique(),
         bank.last_blockhash(),
     );
     let view = transaction_view_from_versioned_transaction(tx).unwrap();
-    assert_matches!(
-        bank.verify_transaction(view, TransactionVerificationMode::FullVerification),
-        Err(TransactionError::SanitizeFailure)
+    let verify = |bank: &Bank| {
+        bank.verify_transaction(view.clone(), TransactionVerificationMode::FullVerification)
+    };
+
+    bank.activate_feature(&feature_set::enable_tx_v2::ID);
+    bank.activate_feature(&feature_set::increase_tx_v1_size_limit::ID);
+    let buffered = verify(&bank).unwrap();
+    let check = |bank: &Bank| {
+        bank.check_transactions_before_execution::<RuntimeTransaction<_>>(
+            std::slice::from_ref(&buffered),
+            &[Ok(())],
+            bank.max_processing_age(),
+            &mut TransactionErrorMetrics::default(),
+        )
+        .pop()
+        .unwrap()
+        .err()
+    };
+    assert_eq!(check(&bank), None);
+
+    bank.deactivate_feature(&feature_set::increase_tx_v1_size_limit::ID);
+    let expected = (!fits_initial_limit).then_some(TransactionError::SanitizeFailure);
+    assert_eq!(verify(&bank).err(), expected);
+    assert_eq!(check(&bank), expected);
+
+    bank.deactivate_feature(&feature_set::enable_tx_v2::ID);
+    assert_eq!(
+        verify(&bank).err(),
+        Some(TransactionError::UnsupportedVersion)
     );
+    assert_eq!(check(&bank), Some(TransactionError::UnsupportedVersion));
 }
 
 #[test]

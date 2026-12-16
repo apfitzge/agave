@@ -26,18 +26,25 @@ use {
 };
 
 impl Bank {
-    // Runtime transaction constructors allow v1 transactions up to the SIMD-0742 limit,
-    // so only a bank without the feature can reject one for its size.
-    fn check_v1_transaction_size(
+    // Buffered transactions may have been admitted by a bank with different features.
+    // Constructors already enforce the absolute size limit.
+    fn check_transaction_version_and_size(
         &self,
         tx: &impl StaticTransactionWithMeta,
     ) -> TransactionResult<()> {
-        let is_v1 = tx.version() == TransactionVersion::Number(1);
-        let size_limit_increased = self.feature_set.snapshot().increase_tx_v1_size_limit;
-        if is_v1 && !size_limit_increased && tx.serialized_size() > MAX_V1_TRANSACTION_SIZE {
-            return Err(TransactionError::SanitizeFailure);
+        let features = self.feature_set.snapshot();
+        match tx.version() {
+            TransactionVersion::Number(2) if !features.enable_tx_v2 => {
+                Err(TransactionError::UnsupportedVersion)
+            }
+            TransactionVersion::Number(1 | 2)
+                if !features.increase_tx_v1_size_limit
+                    && tx.serialized_size() > MAX_V1_TRANSACTION_SIZE =>
+            {
+                Err(TransactionError::SanitizeFailure)
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// A single-transaction check function that validates nonces with strict size and
@@ -48,7 +55,7 @@ impl Bank {
         max_age: usize,
         error_counters: &mut TransactionErrorMetrics,
     ) -> TransactionResult<Option<Pubkey>> {
-        self.check_v1_transaction_size(tx)?;
+        self.check_transaction_version_and_size(tx)?;
         let hash_queue = self.blockhash_queue.read().unwrap();
         let next_durable_nonce = hash_queue.next_durable_nonce();
         let strict_nonce_checks = true;
@@ -150,7 +157,7 @@ impl Bank {
                 .map(|(tx, lock_result)| {
                     let tx = tx.borrow();
                     lock_result.clone()?;
-                    self.check_v1_transaction_size(tx)?;
+                    self.check_transaction_version_and_size(tx)?;
 
                     let compute_budget_and_limits =
                         self.check_compute_budget_and_limits(tx, error_counters)?;

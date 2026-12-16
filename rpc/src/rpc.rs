@@ -3932,7 +3932,9 @@ fn resolve_transaction_view<D: AsRef<[u8]>>(
     bank: &Bank,
 ) -> Result<RuntimeTransaction<ResolvedTransactionView<D>>> {
     let size = transaction.data().len();
-    let max_size = bank.max_transaction_size(transaction.version());
+    let max_size = bank
+        .max_transaction_size(transaction.version())
+        .map_err(|err| Error::invalid_params(format!("invalid transaction: {err}")))?;
     if size > max_size {
         return Err(Error::invalid_params(format!(
             "decoded data too large: {size} bytes (max: {max_size} bytes)"

@@ -406,12 +406,19 @@ mod tests {
         stage.join().unwrap();
     }
 
-    #[test_case(false; "inactive")]
-    #[test_case(true; "active")]
-    fn test_sigverify_stage_applies_bank_v1_size_limit(active: bool) {
+    #[test_case(TransactionVersion::V1, false; "v1 size limit inactive")]
+    #[test_case(TransactionVersion::V1, true; "v1 size limit active")]
+    #[test_case(TransactionVersion::V2, false; "v2 inactive")]
+    #[test_case(TransactionVersion::V2, true; "v2 active")]
+    fn test_sigverify_stage_applies_bank_limits(version: TransactionVersion, active: bool) {
         let genesis_config = create_genesis_config(1).genesis_config;
         let mut bank = Bank::new_for_tests(&genesis_config);
-        let feature = agave_feature_set::increase_tx_v1_size_limit::id();
+        let feature = if matches!(version, TransactionVersion::V2) {
+            bank.activate_feature(&agave_feature_set::increase_tx_v1_size_limit::ID);
+            agave_feature_set::enable_tx_v2::ID
+        } else {
+            agave_feature_set::increase_tx_v1_size_limit::ID
+        };
         if active {
             bank.activate_feature(&feature);
         } else {
@@ -433,7 +440,7 @@ mod tests {
         );
 
         let tx = signed_transaction_with_size(
-            TransactionVersion::V1,
+            version,
             MAX_V1_TRANSACTION_SIZE + 1,
             &Keypair::new(),
             Pubkey::new_unique(),

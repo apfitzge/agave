@@ -17,9 +17,9 @@ use {
 
 /// Maximum serialized transaction size for legacy and v0 transactions, in bytes.
 const MAX_LEGACY_AND_V0_TRANSACTION_SIZE: usize = 1232;
-/// Maximum serialized transaction size for v1 transactions, in bytes.
+/// Maximum serialized transaction size for v1 and v2 transactions, in bytes.
 pub const MAX_V1_TRANSACTION_SIZE: usize = 4096;
-/// Maximum serialized transaction size for v1 transactions once SIMD-0742 is active, in bytes.
+/// Maximum serialized transaction size for v1 and v2 transactions once SIMD-0742 is active, in bytes.
 pub const MAX_V1_TRANSACTION_SIZE_SIMD_0742: usize = 8192;
 const MAX_V1_SIGNATURES: usize = 12;
 const MAX_V1_ACCOUNTS: usize = 128;
@@ -58,7 +58,7 @@ impl TransactionAccountLockLimits {
         match version {
             TransactionVersion::Legacy(_) => Ok(self.legacy),
             TransactionVersion::Number(0) => Ok(self.v0),
-            TransactionVersion::Number(1) => Ok(self.v1),
+            TransactionVersion::Number(1 | 2) => Ok(self.v1),
             _ => Err(TransactionError::UnsupportedVersion),
         }
     }
@@ -125,7 +125,7 @@ fn validate_transaction_size(
         TransactionVersion::Legacy(_) | TransactionVersion::Number(0) => {
             MAX_LEGACY_AND_V0_TRANSACTION_SIZE
         }
-        TransactionVersion::Number(1) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
+        TransactionVersion::Number(1 | 2) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
         TransactionVersion::Number(_) => return Err(TransactionError::SanitizeFailure),
     };
     if serialized_size > max_transaction_size as u64 {
@@ -139,7 +139,7 @@ fn validate_transaction_count_limits(
 ) -> TransactionResult<()> {
     let (max_signatures, max_accounts) = match transaction.version() {
         TransactionVersion::Legacy(_) | TransactionVersion::Number(0) => (None, None),
-        TransactionVersion::Number(1) => (Some(MAX_V1_SIGNATURES), Some(MAX_V1_ACCOUNTS)),
+        TransactionVersion::Number(1 | 2) => (Some(MAX_V1_SIGNATURES), Some(MAX_V1_ACCOUNTS)),
         TransactionVersion::Number(_) => return Err(TransactionError::SanitizeFailure),
     };
     if max_signatures.is_some_and(|max| transaction.num_transaction_signatures() > max as u64)
@@ -418,16 +418,14 @@ mod tests {
         assert_eq!(Some(key), tx.index_key());
     }
 
-    #[test]
-    fn reject_v2_transactions() {
-        let tx = transaction(TransactionVersion::V2, vec![instruction(1, 0)]);
-        assert_view_constructors(&wincode::serialize(&tx).unwrap(), false);
-        assert_sdk_constructor(tx, false);
-    }
-
-    fn v1_transaction(signatures: u8, accounts: usize) -> VersionedTransaction {
-        let mut tx = transaction(TransactionVersion::V1, vec![]);
-        let VersionedMessage::V1(message) = &mut tx.message else {
+    fn transaction_with_counts(
+        version: TransactionVersion,
+        signatures: u8,
+        accounts: usize,
+    ) -> VersionedTransaction {
+        let mut tx = transaction(version, vec![]);
+        let (VersionedMessage::V1(message) | VersionedMessage::V2(message)) = &mut tx.message
+        else {
             unreachable!();
         };
         message.header.num_required_signatures = signatures;
@@ -443,8 +441,12 @@ mod tests {
     #[test_case(1, 128, true; "max_accounts")]
     #[test_case(1, 129, false; "too_many_accounts")]
     fn test_validate_transaction_count_limits(signatures: u8, accounts: usize, valid: bool) {
-        let tx =
-            SanitizedVersionedTransaction::try_from(v1_transaction(signatures, accounts)).unwrap();
+        let tx = SanitizedVersionedTransaction::try_from(transaction_with_counts(
+            TransactionVersion::V1,
+            signatures,
+            accounts,
+        ))
+        .unwrap();
         assert_eq!(validate_transaction_count_limits(&tx).is_ok(), valid);
     }
 
@@ -458,8 +460,12 @@ mod tests {
         serialized_size: u64,
         valid: bool,
     ) {
-        let tx =
-            SanitizedVersionedTransaction::try_from(v1_transaction(signatures, accounts)).unwrap();
+        let tx = SanitizedVersionedTransaction::try_from(transaction_with_counts(
+            TransactionVersion::V1,
+            signatures,
+            accounts,
+        ))
+        .unwrap();
         assert_eq!(
             validate_transaction_limits(&tx, serialized_size).is_ok(),
             valid
@@ -468,10 +474,14 @@ mod tests {
 
     #[test_case(12, 97, true; "within_limits")]
     #[test_case(13, 64, false; "too_many_signatures")]
+    #[test_case(1, 128, true; "max_accounts")]
+    #[test_case(1, 129, false; "too_many_accounts")]
     fn test_constructors_enforce_count_limits(signatures: u8, accounts: usize, valid: bool) {
-        let tx = v1_transaction(signatures, accounts);
-        assert_view_constructors(&wincode::serialize(&tx).unwrap(), valid);
-        assert_sdk_constructor(tx, valid);
+        for version in [TransactionVersion::V1, TransactionVersion::V2] {
+            let tx = transaction_with_counts(version, signatures, accounts);
+            assert_view_constructors(&wincode::serialize(&tx).unwrap(), valid);
+            assert_sdk_constructor(tx, valid);
+        }
     }
 
     #[test]
@@ -504,8 +514,9 @@ mod tests {
             TransactionVersion::Legacy,
             TransactionVersion::V0,
             TransactionVersion::V1,
+            TransactionVersion::V2,
         ] {
-            let max_size = if matches!(version, TransactionVersion::V1) {
+            let max_size = if matches!(version, TransactionVersion::V1 | TransactionVersion::V2) {
                 MAX_V1_TRANSACTION_SIZE_SIMD_0742
             } else {
                 MAX_LEGACY_AND_V0_TRANSACTION_SIZE
@@ -592,8 +603,9 @@ mod tests {
         assert_eq!(limits.for_version(SdkTransactionVersion::LEGACY), Ok(64));
         assert_eq!(limits.for_version(SdkTransactionVersion::Number(0)), Ok(32));
         assert_eq!(limits.for_version(SdkTransactionVersion::Number(1)), Ok(96));
+        assert_eq!(limits.for_version(SdkTransactionVersion::Number(2)), Ok(96));
         assert_eq!(
-            limits.for_version(SdkTransactionVersion::Number(2)),
+            limits.for_version(SdkTransactionVersion::Number(3)),
             Err(TransactionError::UnsupportedVersion)
         );
     }
