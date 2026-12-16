@@ -9879,9 +9879,9 @@ pub mod tests {
             assert_eq!(response.value, TEST_SIGNATURE_FEE);
         }
 
-        {
+        for version in [VersionedMessage::V1, VersionedMessage::V2] {
             const PRIORITY_FEE: u64 = 42;
-            let v1_msg = VersionedMessage::V1(v1::Message::new(
+            let message = version(v1::Message::new(
                 MessageHeader {
                     num_required_signatures: 1,
                     ..MessageHeader::default()
@@ -9898,7 +9898,7 @@ pub mod tests {
             let request = create_test_request(
                 "getFeeForMessage",
                 Some(json!([
-                    BASE64_STANDARD.encode(wincode::serialize(&v1_msg).unwrap())
+                    BASE64_STANDARD.encode(wincode::serialize(&message).unwrap())
                 ])),
             );
             let response: RpcResponse<u64> = parse_success_result(rpc.handle_request_sync(request));
