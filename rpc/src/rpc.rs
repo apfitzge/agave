@@ -7158,6 +7158,100 @@ pub mod tests {
     }
 
     #[test]
+    fn test_rpc_v2_transaction() {
+        let mut rpc = RpcHandler::start();
+        rpc.meta.config.skip_preflight_health_check = true;
+        let (sender, receiver) = unbounded();
+        rpc.meta.transaction_sender = sender;
+        let root = rpc.working_bank();
+        let payer = solana_ml_dsa_keypair::MlDsa44Keypair::from_seed(&[7; 32]);
+        let recipient = Pubkey::new_unique();
+        let amount = root.get_minimum_balance_for_rent_exemption(0);
+        root.transfer(
+            amount + 2 * TEST_SIGNATURE_FEE,
+            &rpc.mint_keypair,
+            &payer.address(),
+        )
+        .unwrap();
+        root.freeze();
+
+        let message = v1::Message::try_compile_with_config(
+            &payer.address(),
+            &[system_instruction::transfer(
+                &rpc.mint_keypair.pubkey(),
+                &recipient,
+                amount,
+            )],
+            root.last_blockhash(),
+            v1::TransactionConfig::empty()
+                .with_compute_unit_limit(10_000)
+                .with_loaded_accounts_data_size_limit(64 * 1024),
+        )
+        .unwrap();
+        let tx = VersionedTransaction::try_new_typed(
+            VersionedMessage::V2(message),
+            &[&payer, &rpc.mint_keypair],
+        )
+        .unwrap();
+        let wire = wincode::serialize(&tx).unwrap();
+        let encoded = BASE64_STANDARD.encode(&wire);
+        let simulation: RpcResponse<RpcSimulateTransactionResult> =
+            parse_success_result(rpc.handle_request_sync(create_test_request(
+                "simulateTransaction",
+                Some(json!([encoded, {"encoding": "base64", "sigVerify": true}])),
+            )));
+        assert_eq!(simulation.value.err, None);
+        assert_eq!(simulation.value.fee, Some(2 * TEST_SIGNATURE_FEE));
+        assert_eq!(root.get_balance(&recipient), 0);
+
+        let signature: String = parse_success_result(rpc.handle_request_sync(create_test_request(
+            "sendTransaction",
+            Some(json!([encoded, {"encoding": "base64"}])),
+        )));
+        let key = solana_transaction::txid::index_key(&tx.message.hash());
+        assert_eq!(signature, key.to_string());
+        let queued = receiver.try_recv().unwrap();
+        assert_eq!(queued.signature, key);
+        assert_eq!(queued.message_hash, tx.message.hash());
+        assert_eq!(queued.wire_transaction, wire);
+
+        let statuses = || {
+            let response: RpcResponse<Vec<Option<TransactionStatus>>> =
+                parse_success_result(rpc.handle_request_sync(create_test_request(
+                    "getSignatureStatuses",
+                    Some(json!([[signature], {"commitment": "confirmed"}])),
+                )));
+            response.value
+        };
+        assert_eq!(statuses(), [None]);
+
+        // Execute the bytes handed to the send service, then publish the confirmed bank.
+        let bank = rpc
+            .bank_forks
+            .write()
+            .unwrap()
+            .insert(Bank::new_from_parent(root.clone(), *root.leader(), 1))
+            .clone_without_scheduler();
+        let submitted: VersionedTransaction =
+            wincode::deserialize(&queued.wire_transaction).unwrap();
+        bank.process_transaction_with_metadata(submitted)
+            .unwrap()
+            .status
+            .unwrap();
+        bank.freeze();
+        assert_eq!(bank.get_balance(&recipient), amount);
+        rpc.meta.optimistically_confirmed_bank.write().unwrap().bank = bank.clone();
+        let statuses = statuses();
+        let status = statuses[0].as_ref().unwrap();
+        assert_eq!(status.slot, bank.slot());
+        assert_eq!(status.status, Ok(()));
+        assert_eq!(
+            status.confirmation_status,
+            Some(TransactionConfirmationStatus::Confirmed)
+        );
+    }
+
+    #[test]
     fn test_rpc_send_transaction_preflight() {
         let exit = Arc::new(AtomicBool::new(false));
         let validator_exit = create_validator_exit(exit.clone());

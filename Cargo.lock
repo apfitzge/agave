@@ -9821,6 +9821,7 @@ dependencies = [
  "solana-measure",
  "solana-message",
  "solana-metrics",
+ "solana-ml-dsa-keypair",
  "solana-net-utils",
  "solana-nonce",
  "solana-nonce-account",
