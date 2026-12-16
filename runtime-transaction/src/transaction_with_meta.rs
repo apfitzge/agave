@@ -1,6 +1,7 @@
 use {
     crate::transaction_meta::TransactionMeta,
     solana_pubkey::Pubkey,
+    solana_signature::Signature,
     solana_svm_transaction::{
         svm_message::{SVMMessage, SVMStaticMessage},
         svm_transaction::{SVMStaticTransaction, SVMTransaction},
@@ -21,6 +22,12 @@ pub fn writable_accounts(transaction: &impl SVMMessage) -> impl Iterator<Item = 
 }
 
 pub trait StaticTransactionWithMeta: TransactionMeta + SVMStaticTransaction {
+    /// Key for signature-based transaction lookups and log notifications.
+    /// Use the transaction's signatures directly for verification.
+    fn index_key(&self) -> Signature {
+        *self.signature()
+    }
+
     /// Required to interact with several legacy interfaces that require
     /// `VersionedTransaction`. This should not be used unless necessary, as it
     /// performs numerous allocations that negatively impact performance.

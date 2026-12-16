@@ -3726,11 +3726,10 @@ impl Bank {
                 }
 
                 if self.store_transaction_signatures_in_status_cache {
-                    // Add the transaction signature to the status cache so that transaction
-                    // status can be queried by transaction signature over RPC.
+                    // Support RPC status lookups independently of replay protection.
                     status_cache.insert(
                         tx.recent_blockhash(),
-                        tx.signature(),
+                        tx.index_key(),
                         self.slot(),
                         processed_tx.status(),
                     );
@@ -4376,7 +4375,7 @@ impl Bank {
         if store {
             Some((
                 TransactionLogInfo {
-                    signature: *transaction.signature(),
+                    signature: transaction.index_key(),
                     result: execution_details.status.clone(),
                     log_messages: log_messages.clone(),
                 },

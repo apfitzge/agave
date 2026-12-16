@@ -351,6 +351,10 @@ mod tests {
             )
             .unwrap();
 
+            assert_eq!(
+                runtime_transaction.index_key(),
+                original_transaction.signatures[0]
+            );
             let versioned_transaction = runtime_transaction.to_versioned_transaction();
             assert_eq!(original_transaction, versioned_transaction);
         }
