@@ -6662,7 +6662,6 @@ dependencies = [
  "log",
  "num_cpus",
  "rayon",
- "solana-address 2.9.1",
  "solana-bls-signatures",
  "solana-clock",
  "solana-cost-model",

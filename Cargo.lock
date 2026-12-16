@@ -8206,7 +8206,6 @@ dependencies = [
  "num_cpus",
  "rand 0.9.4",
  "rayon",
- "solana-address 2.9.1",
  "solana-bls-signatures",
  "solana-clock",
  "solana-cost-model",

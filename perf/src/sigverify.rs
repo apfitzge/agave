@@ -4,7 +4,8 @@
 use {
     crate::packet::{BytesPacket, PacketBatch},
     agave_transaction_view::{
-        transaction_version::TransactionVersion, transaction_view::SanitizedTransactionView,
+        transaction_version::TransactionVersion,
+        transaction_view::{SanitizedTransactionView, TransactionView},
     },
     rayon::prelude::*,
     solana_pubkey::Pubkey,
@@ -41,14 +42,21 @@ fn verify_packet(
     verify_transaction_view_signatures(&view)
 }
 
-/// Returns true if every signature on the sanitized transaction verifies
-/// against its corresponding static account key. Short circuit on first bad signature
-pub fn verify_transaction_view_signatures<D: AsRef<[u8]>>(
-    view: &SanitizedTransactionView<D>,
+/// Verifies each required signature against the corresponding static account key.
+/// Replay retains the original view after sanitizing a clone.
+pub fn verify_transaction_view_signatures<const SANITIZED: bool, D: AsRef<[u8]>>(
+    view: &TransactionView<SANITIZED, D>,
 ) -> bool {
+    let num_signers = usize::from(view.num_required_signatures());
+    let Some(signers) = view.static_account_keys().get(..num_signers) else {
+        return false;
+    };
+    if signers.is_empty() {
+        return false;
+    }
     verify_signatures(
         view.signatures().iter().map(TypedSignature::from),
-        &view.static_account_keys()[..usize::from(view.num_required_signatures())],
+        signers,
         view.message_data(),
     )
 }
@@ -205,6 +213,14 @@ mod tests {
         let mut tx = Transaction::new_unsigned(message);
         tx.signatures = vec![Signature::default(); actual_num_sigs];
         BytesPacket::from_data(tx).unwrap()
+    }
+
+    #[test]
+    fn test_verify_more_signers_than_static_keys() {
+        let mut tx = test_tx();
+        tx.message.header.num_required_signatures = 127;
+        let view = TransactionView::try_new_unsanitized(wincode::serialize(&tx).unwrap()).unwrap();
+        assert!(!verify_transaction_view_signatures(&view));
     }
 
     #[test]
@@ -546,6 +562,8 @@ mod tests {
         tx.signatures.clear();
         let data = wincode::serialize(&tx).unwrap();
 
+        let view = TransactionView::try_new_unsanitized(data.as_slice()).unwrap();
+        assert!(!verify_transaction_view_signatures(&view));
         assert_matches!(
             SanitizedTransactionView::try_new_sanitized(data.as_slice()),
             Err(TransactionViewError::SanitizeError)

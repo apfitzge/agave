@@ -8,10 +8,10 @@ use {
     crossbeam_channel::{Receiver, Sender},
     log::*,
     rayon::{ThreadPool, prelude::*},
-    solana_address::Address,
     solana_cost_model::shred_limit::DEFAULT_MAX_DATA_SHREDS_PER_SLOT,
     solana_hash::Hash,
     solana_merkle_tree::MerkleTree,
+    solana_perf::sigverify::verify_transaction_view_signatures,
     solana_runtime_transaction::transaction_with_meta::TransactionWithMeta,
     solana_signature::Signature,
     solana_transaction::{Transaction, versioned::VersionedTransaction},
@@ -187,27 +187,13 @@ where
         }
     }
 
-    fn signature_pairs(
-        tx: &UnsanitizedTransactionView<D>,
-    ) -> impl Iterator<Item = (&Signature, &Address)> {
-        let num_signers = usize::from(tx.num_required_signatures());
-        tx.signatures()
-            .iter()
-            .zip(&tx.static_account_keys()[..num_signers])
-    }
-
     /// Verifies all collected signatures in parallel on the current rayon
     /// thread pool, checking each signature individually.
     pub fn verify(&self) -> Result<()> {
         let all_valid = self
             .transactions
             .par_iter()
-            .flat_map_iter(|tx| {
-                let message = tx.message_data();
-                Self::signature_pairs(tx)
-                    .map(move |(signature, pubkey)| (signature, pubkey, message))
-            })
-            .all(|(signature, pubkey, message)| signature.verify(pubkey.as_ref(), message));
+            .all(verify_transaction_view_signatures);
 
         if all_valid {
             Ok(())
@@ -221,7 +207,10 @@ where
     /// [`Self::verify`].
     pub fn verify_single_loop_for_benches(&self) -> Result<()> {
         self.transactions.par_iter().try_for_each(|tx| {
-            if Self::signature_pairs(tx)
+            if tx
+                .signatures()
+                .iter()
+                .zip(tx.static_account_keys())
                 .all(|(signature, pubkey)| signature.verify(pubkey.as_ref(), tx.message_data()))
             {
                 Ok(())
@@ -240,10 +229,7 @@ where
     }
 
     pub fn verify_signatures(&self, index: usize) -> bool {
-        let tx = &self.transactions[index];
-        let message = tx.message_data();
-        Self::signature_pairs(tx)
-            .all(|(signature, pubkey)| signature.verify(pubkey.as_ref(), message))
+        verify_transaction_view_signatures(&self.transactions[index])
     }
 }
 
