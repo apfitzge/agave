@@ -2704,6 +2704,100 @@ pub mod tests {
         }
     }
 
+    #[test_case(false, true; "before activation")]
+    #[test_case(true, true; "valid mixed signatures")]
+    #[test_case(true, false; "invalid ML-DSA signature")]
+    fn test_replay_v2_mixed_signatures(active: bool, valid: bool) {
+        use {
+            solana_message::{VersionedMessage, v1},
+            solana_ml_dsa_keypair::MlDsa44Keypair,
+            solana_system_interface::instruction as system_instruction,
+            solana_transaction::versioned::VersionedTransaction,
+        };
+
+        let balance = 10 * LAMPORTS_PER_SOL;
+        let GenesisConfigInfo {
+            mut genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(balance);
+        genesis_config.fee_rate_governor.lamports_per_signature = 5_000;
+        let payer = MlDsa44Keypair::from_seed(&[7; 32]);
+        let sender = mint_keypair.pubkey();
+        let recipient = Pubkey::new_unique();
+        genesis_config
+            .accounts
+            .insert(payer.address(), genesis_config.accounts[&sender].clone());
+        let mut bank = Bank::new_for_tests(&genesis_config);
+        if !active {
+            bank.deactivate_feature(&agave_feature_set::enable_tx_v2::ID);
+        }
+        let (bank, _bank_forks) = bank.wrap_with_bank_forks_for_tests();
+        let blockhash = bank.last_blockhash();
+
+        let message = v1::Message::try_compile_with_config(
+            &payer.address(),
+            &[system_instruction::transfer(
+                &sender,
+                &recipient,
+                LAMPORTS_PER_SOL,
+            )],
+            if valid { blockhash } else { Hash::new_unique() },
+            v1::TransactionConfig::empty()
+                .with_compute_unit_limit(10_000)
+                .with_loaded_accounts_data_size_limit(64 * 1024),
+        )
+        .unwrap();
+        let mut tx = VersionedTransaction::try_new_typed(
+            VersionedMessage::V2(message),
+            &[&payer, &mint_keypair],
+        )
+        .unwrap();
+        if !valid {
+            // Leave only the ML-DSA fee payer's signature over the wrong blockhash.
+            tx.message.set_recent_blockhash(blockhash);
+            let signature = mint_keypair.sign_message(&tx.message.serialize());
+            tx.signatures.set(1, (&signature).into());
+        }
+        let txid = tx.message.hash();
+        let entry = entry::next_versioned_entry(&blockhash, 1, vec![tx]);
+        let result = confirm_slot_entries_for_tests(&bank, vec![entry], false, blockhash);
+        if !active {
+            assert_matches!(
+                result,
+                Err(BlockstoreProcessorError::InvalidTransaction(
+                    TransactionError::UnsupportedVersion
+                ))
+            );
+            assert_eq!(bank.get_balance(&recipient), 0);
+            return;
+        }
+        if !valid {
+            assert_matches!(
+                result,
+                Err(BlockstoreProcessorError::InvalidTransaction(
+                    TransactionError::SignatureFailure
+                ))
+            );
+            return;
+        }
+        result.unwrap();
+        assert_eq!(bank.get_balance(&sender), balance - LAMPORTS_PER_SOL);
+        assert_eq!(bank.get_balance(&recipient), LAMPORTS_PER_SOL);
+        assert_eq!(
+            bank.get_balance(&payer.address()),
+            balance - 2 * bank.fee_structure().lamports_per_signature
+        );
+        assert_eq!(
+            bank.get_signature_status(&solana_transaction::txid::index_key(&txid)),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            bank.get_transaction_status_and_slot_from_status_cache(&txid, &blockhash),
+            Some((bank.slot(), true))
+        );
+    }
+
     #[test]
     fn test_process_entries_tick() {
         let GenesisConfigInfo { genesis_config, .. } = create_genesis_config(1000);
