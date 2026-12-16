@@ -13,9 +13,9 @@ use {
     solana_merkle_tree::MerkleTree,
     solana_perf::sigverify::verify_transaction_view_signatures,
     solana_runtime_transaction::transaction_with_meta::TransactionWithMeta,
-    solana_signature::Signature,
     solana_transaction::{Transaction, versioned::VersionedTransaction},
     solana_transaction_error::{TransactionError, TransactionResult as Result},
+    solana_typed_signature::TypedSignature,
     std::{fmt::Formatter, iter::repeat_with, time::Instant},
     wincode::{SchemaRead, SchemaWrite, containers::Vec as WincodeVec, len::BincodeLen},
 };
@@ -116,7 +116,7 @@ impl<D: AsRef<[u8]>> EntryView<D> {
             start_hash,
             self.num_hashes,
             self.transactions.len(),
-            signatures,
+            signature_bytes(signatures),
         );
         verify_entry_hash(self.hash, ref_hash)
     }
@@ -306,16 +306,17 @@ pub fn hash_signatures(signatures: impl IntoIterator<Item = impl AsRef<[u8]>>) -
     }
 }
 
-// Each Merkle leaf contains only the raw signature bytes, in transaction and signer order.
-fn signature_bytes(transactions: &[VersionedTransaction]) -> impl Iterator<Item = &[u8]> {
-    transactions
-        .iter()
-        .flat_map(|tx| tx.signatures.iter())
-        .map(Signature::as_ref)
+// PoH commits only to the signature, excluding the scheme, bump and public key.
+fn signature_bytes<'a>(
+    signatures: impl Iterator<Item = impl Into<TypedSignature<'a>>>,
+) -> impl Iterator<Item = &'a [u8]> {
+    signatures.map(|signature| signature.into().signature())
 }
 
 pub fn hash_transactions(transactions: &[VersionedTransaction]) -> Hash {
-    hash_signatures(signature_bytes(transactions))
+    hash_signatures(signature_bytes(
+        transactions.iter().flat_map(|tx| &tx.signatures),
+    ))
 }
 
 fn next_hash_with_signatures(
@@ -349,7 +350,7 @@ pub fn next_hash(
         start_hash,
         num_hashes,
         transactions.len(),
-        signature_bytes(transactions),
+        signature_bytes(transactions.iter().flat_map(|tx| &tx.signatures)),
     )
 }
 
@@ -1189,16 +1190,31 @@ mod tests {
     }
 
     #[test]
-    fn test_next_hash_with_variable_length_signatures() {
-        let ed25519 = [1u8; 64];
-        let ml_dsa_44 = [2u8; 2420];
-        let signatures = [ed25519.as_slice(), ml_dsa_44.as_slice()];
+    fn test_next_hash_with_typed_signatures() {
+        use {
+            solana_ml_dsa_keypair::MlDsa44Keypair,
+            solana_typed_signature::{SignatureScheme, TypedSignatures},
+        };
+        let message = b"mixed signers";
+        let ed25519 = Keypair::new().sign_message(message);
+        let signer = MlDsa44Keypair::from_seed(&[7; 32]);
+        let ml_dsa = signer.try_sign(message).unwrap();
+        let mut signatures = TypedSignatures::new();
+        signatures.push_ed25519(&ed25519);
+        signatures
+            .push_parts(
+                SignatureScheme::MlDsa44,
+                signer.bump(),
+                signer.public_key(),
+                &ml_dsa,
+            )
+            .unwrap();
+
         let start_hash = Hash::default();
         let mut poh = Poh::new(start_hash, None);
-        let root = *MerkleTree::new(signatures).get_root().unwrap();
-        let leaves = [signatures.as_slice()].into_iter().flatten();
+        let root = hash_signatures([ed25519.as_ref(), ml_dsa.as_slice()]);
         assert_eq!(
-            next_hash_with_signatures(&start_hash, 1, 1, leaves),
+            next_hash_with_signatures(&start_hash, 1, 1, signature_bytes(signatures.iter())),
             poh.record(root).unwrap().hash,
         );
     }

@@ -6577,9 +6577,9 @@ dependencies = [
  "solana-perf",
  "solana-runtime-transaction",
  "solana-sha256-hasher",
- "solana-signature",
  "solana-transaction",
  "solana-transaction-error",
+ "solana-typed-signature",
  "thiserror 2.0.21",
  "wincode",
 ]
