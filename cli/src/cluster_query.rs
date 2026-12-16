@@ -1031,7 +1031,7 @@ pub async fn process_get_block(
             RpcBlockConfig {
                 encoding: Some(UiTransactionEncoding::Base64),
                 commitment: Some(CommitmentConfig::confirmed()),
-                max_supported_transaction_version: Some(1),
+                max_supported_transaction_version: Some(2),
                 ..RpcBlockConfig::default()
             },
         )
@@ -1972,7 +1972,7 @@ pub async fn process_transaction_history(
                         RpcTransactionConfig {
                             encoding: Some(UiTransactionEncoding::Base64),
                             commitment: Some(CommitmentConfig::confirmed()),
-                            max_supported_transaction_version: Some(1),
+                            max_supported_transaction_version: Some(2),
                             min_context_slot: None,
                         },
                     )
