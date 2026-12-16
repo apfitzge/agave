@@ -7,6 +7,8 @@ use {
         transaction_version::TransactionVersion, transaction_view::SanitizedTransactionView,
     },
     rayon::prelude::*,
+    solana_pubkey::Pubkey,
+    solana_typed_signature::TypedSignature,
 };
 
 // Empirically derived to constrain max verify latency to ~8ms at lower packet counts
@@ -44,11 +46,22 @@ fn verify_packet(
 pub fn verify_transaction_view_signatures<D: AsRef<[u8]>>(
     view: &SanitizedTransactionView<D>,
 ) -> bool {
-    let message = view.message_data();
-    view.signatures()
-        .iter()
-        .zip(view.static_account_keys())
-        .all(|(signature, pubkey)| signature.verify(pubkey.as_ref(), message))
+    verify_signatures(
+        view.signatures().iter().map(TypedSignature::from),
+        &view.static_account_keys()[..usize::from(view.num_required_signatures())],
+        view.message_data(),
+    )
+}
+
+fn verify_signatures<'a>(
+    signatures: impl ExactSizeIterator<Item = TypedSignature<'a>>,
+    signers: &[Pubkey],
+    message: &[u8],
+) -> bool {
+    signatures.len() == signers.len()
+        && signatures
+            .zip(signers)
+            .all(|(signature, signer)| signature.verify(signer, message))
 }
 
 pub fn count_packets_in_batches(batches: &[PacketBatch]) -> usize {
@@ -124,14 +137,44 @@ mod tests {
         solana_hash::Hash,
         solana_keypair::Keypair,
         solana_message::{MESSAGE_VERSION_PREFIX, Message, MessageHeader, VersionedMessage},
-        solana_pubkey::Pubkey,
+        solana_ml_dsa_keypair::MlDsa44Keypair,
         solana_signature::Signature,
         solana_signer::Signer,
         solana_system_interface::instruction as system_instruction,
         solana_transaction::{Transaction, versioned::VersionedTransaction},
+        solana_typed_signature::{TypedSignatures, TypedSigner},
         std::assert_matches,
         test_case::test_case,
     };
+
+    #[test]
+    fn test_verify_mixed_signatures() {
+        let ed25519 = Keypair::new();
+        let ml_dsa = MlDsa44Keypair::from_seed(&[7; 32]);
+        let message = b"mixed signers";
+        let mut signatures = TypedSignatures::new();
+        ed25519.try_sign_typed(message, &mut signatures).unwrap();
+        ml_dsa.try_sign_typed(message, &mut signatures).unwrap();
+        let signers = [ed25519.pubkey(), ml_dsa.address()];
+
+        assert!(verify_signatures(signatures.iter(), &signers, message));
+        // Check ML-DSA independently so Ed25519 cannot short-circuit this case.
+        assert!(!verify_signatures(
+            signatures.iter().skip(1),
+            &signers[1..],
+            b"changed",
+        ));
+        assert!(!verify_signatures(
+            signatures.iter(),
+            &signers[..1],
+            message
+        ));
+        assert!(!verify_signatures(
+            signatures.iter(),
+            &[ed25519.pubkey(), Pubkey::new_unique()],
+            message,
+        ));
+    }
 
     fn test_tx_v1() -> VersionedTransaction {
         let payer = Keypair::new();

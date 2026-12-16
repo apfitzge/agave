@@ -260,3 +260,11 @@ workspace = true
 [patch.crates-io]
 librocksdb-sys = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
 rocksdb = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
+
+# Share SDK types with solana-typed-signature from the transaction-v2 branch.
+[patch."https://github.com/blueshift-gg/solana-sdk"]
+solana-address = { version = "2.9.1", registry = "crates-io" }
+solana-sdk-ids = { version = "3.1.0", registry = "crates-io" }
+solana-sha256-hasher = { version = "3.1.0", registry = "crates-io" }
+solana-signature = { version = "3.6.0", registry = "crates-io" }
+solana-signer = { version = "4.0.0", registry = "crates-io" }

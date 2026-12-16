@@ -431,6 +431,7 @@ solana-measure = { path = "measure", version = "=5.0.0-alpha.2", features = ["ag
 solana-merkle-tree = { path = "merkle-tree", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-message = "6.0.0"
 solana-metrics = { path = "metrics", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
+solana-ml-dsa-keypair = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
 solana-native-token = "3.0.0"
 solana-net-utils = { path = "net-utils", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-nohash-hasher = "0.2.1"
@@ -516,6 +517,7 @@ solana-transaction-error = "4.1.0"
 solana-transaction-status = { path = "transaction-status", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-transaction-status-client-types = { path = "transaction-status-client-types", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-turbine = { path = "turbine", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
+solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
 solana-unified-scheduler-logic = { path = "unified-scheduler-logic", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-unified-scheduler-pool = { path = "unified-scheduler-pool", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-validator-exit = "3.0.0"
@@ -619,3 +621,13 @@ blstrs = { git = "https://github.com/anza-xyz/blstrs", rev = "a1faffa3420bdaf410
 crossbeam-epoch = { git = "https://github.com/anza-xyz/crossbeam", rev = "5ee1c6ec671d94db14ed9238eb99e59a84555aad" }
 librocksdb-sys = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
 rocksdb = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
+
+# Share the workspace's SDK types with the two unpublished signer crates.
+[patch."https://github.com/blueshift-gg/solana-sdk"]
+solana-address = { version = "2.9.1", registry = "crates-io" }
+solana-frozen-abi = { version = "3.9.1", registry = "crates-io" }
+solana-frozen-abi-macro = { version = "3.7.0", registry = "crates-io" }
+solana-sdk-ids = { version = "3.1.0", registry = "crates-io" }
+solana-sha256-hasher = { version = "3.1.0", registry = "crates-io" }
+solana-signature = { version = "3.6.0", registry = "crates-io" }
+solana-signer = { version = "4.0.0", registry = "crates-io" }
