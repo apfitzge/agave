@@ -15,11 +15,11 @@ use {
     },
     solana_signature::Signature,
     solana_svm::conformance::{
-        feature_set::feature_set_from_proto, versioned_message::versioned_message_from_proto,
+        feature_set::feature_set_from_proto,
+        versioned_transaction::versioned_transaction_from_proto,
     },
     solana_transaction::{
-        sanitized::MessageHash,
-        versioned::{VersionedTransaction, sanitized::SanitizedVersionedTransaction},
+        sanitized::MessageHash, versioned::sanitized::SanitizedVersionedTransaction,
     },
     std::ffi::c_int,
 };
@@ -27,30 +27,13 @@ use {
 fn runtime_transaction_from_proto(
     proto_tx: &ProtoSanitizedTransaction,
 ) -> RuntimeTransaction<SanitizedVersionedTransaction> {
-    let proto_message = proto_tx
-        .message
-        .as_ref()
-        .expect("missing transaction message");
-    let message = versioned_message_from_proto(proto_message);
-
-    let mut signatures: Vec<Signature> = proto_tx
-        .signatures
-        .iter()
-        .map(|s| {
-            Signature::from(<[u8; 64]>::try_from(s.as_slice()).expect("invalid signature bytes"))
-        })
-        .collect();
-    if signatures.is_empty() {
-        signatures.push(Signature::default());
+    let mut versioned_tx = versioned_transaction_from_proto(proto_tx);
+    if versioned_tx.signatures.is_empty() {
+        versioned_tx.signatures.push_ed25519(&Signature::default());
     }
 
-    let versioned_tx = VersionedTransaction {
-        signatures,
-        message,
-    };
-
     let max_size = match versioned_tx.message {
-        VersionedMessage::V1(_) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
+        VersionedMessage::V1(_) | VersionedMessage::V2(_) => MAX_V1_TRANSACTION_SIZE_SIMD_0742,
         _ => PACKET_DATA_SIZE,
     } as u64;
     let serialized_size =
@@ -283,6 +266,14 @@ mod tests {
             + result.programs_execution_cost
             + result.loaded_accounts_data_size_cost;
         assert_eq!(result.total_cost, component_sum);
+    }
+
+    #[test]
+    fn test_omitted_signature_uses_default_cost() {
+        let mut tx = simple_transfer_tx();
+        let expected = assert_has_cost(&estimate_context(tx.clone()));
+        tx.signatures.clear();
+        assert_eq!(assert_has_cost(&estimate_context(tx)), expected);
     }
 
     #[test]

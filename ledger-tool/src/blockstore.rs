@@ -1000,7 +1000,6 @@ pub mod tests {
         },
         solana_message::{Message, VersionedMessage, v0},
         solana_pubkey::Pubkey,
-        solana_signature::Signature,
         solana_transaction::versioned::VersionedTransaction,
         test_case::{test_case, test_matrix},
     };
@@ -1008,21 +1007,18 @@ pub mod tests {
     fn new_legacy_transaction(program_id: Pubkey) -> VersionedTransaction {
         let payer = Pubkey::new_unique();
         let instructions = [Instruction::new_with_bytes(program_id, &[], vec![])];
-        VersionedTransaction {
-            signatures: vec![Signature::default()],
-            message: VersionedMessage::Legacy(Message::new(&instructions, Some(&payer))),
-        }
+        VersionedTransaction::new_unsigned(VersionedMessage::Legacy(Message::new(
+            &instructions,
+            Some(&payer),
+        )))
     }
 
     fn new_v0_transaction(program_id: Pubkey) -> VersionedTransaction {
         let payer = Pubkey::new_unique();
         let instructions = [Instruction::new_with_bytes(program_id, &[], vec![])];
-        VersionedTransaction {
-            signatures: vec![Signature::default()],
-            message: VersionedMessage::V0(
-                v0::Message::try_compile(&payer, &instructions, &[], Hash::default()).unwrap(),
-            ),
-        }
+        VersionedTransaction::new_unsigned(VersionedMessage::V0(
+            v0::Message::try_compile(&payer, &instructions, &[], Hash::default()).unwrap(),
+        ))
     }
 
     #[test_case(new_legacy_transaction(solana_vote_program::id()), false)]
@@ -1062,7 +1058,9 @@ pub mod tests {
                 let instructions = match &mut transaction.message {
                     VersionedMessage::Legacy(message) => &mut message.instructions,
                     VersionedMessage::V0(message) => &mut message.instructions,
-                    VersionedMessage::V1(message) => &mut message.instructions,
+                    VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
+                        &mut message.instructions
+                    }
                 };
                 instructions[0].program_id_index = u8::MAX;
             }

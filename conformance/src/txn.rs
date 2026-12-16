@@ -87,7 +87,7 @@ pub fn execute_txn_proto(context: &ProtoTxnContext) -> ProtoTxnResult {
     let mut transaction = versioned_transaction_from_proto(tx);
     if transaction.signatures.is_empty() {
         // Default: a single empty signature (keeps simple cases valid).
-        transaction.signatures.push(Signature::default());
+        transaction.signatures.push_ed25519(&Signature::default());
     }
 
     // Slot and parent slot come from the clock sysvar.
@@ -429,7 +429,6 @@ mod tests {
         solana_pubkey::Pubkey,
         solana_runtime::sysvar_account::{RENT_UNADJUSTED_INITIAL_BALANCE, create_account},
         solana_sdk_ids::{bpf_loader_upgradeable, native_loader},
-        solana_signature::Signature,
         solana_slot_hashes::SlotHashes,
         solana_svm::{
             conformance::fd_hash::fd_hash_or_zero,
@@ -508,7 +507,9 @@ mod tests {
                     })
                     .collect(),
             ),
-            VersionedMessage::V1(_) => panic!("v1 messages have no fixture representation"),
+            VersionedMessage::V1(_) | VersionedMessage::V2(_) => {
+                panic!("fixture helper only supports legacy and v0 messages")
+            }
         };
 
         ProtoSanitizedTransaction {
@@ -548,7 +549,7 @@ mod tests {
             signatures: transaction
                 .signatures
                 .iter()
-                .map(|signature| signature.as_ref().to_vec())
+                .map(|signature| signature.signature().to_vec())
                 .collect(),
         }
     }
@@ -784,10 +785,7 @@ mod tests {
                 data: vec![],
             }],
         });
-        let transaction = VersionedTransaction {
-            signatures: vec![Signature::default()],
-            message,
-        };
+        let transaction = VersionedTransaction::new_unsigned(message);
 
         let accounts = vec![
             (fee_payer, empty_account(80000000)),
@@ -831,10 +829,7 @@ mod tests {
             }],
             address_table_lookups: vec![],
         });
-        let transaction = VersionedTransaction {
-            signatures: vec![Signature::default(), Signature::default()],
-            message,
-        };
+        let transaction = VersionedTransaction::new_unsigned(message);
 
         let accounts = vec![
             (fee_payer, empty_account(10000000)),
@@ -902,10 +897,7 @@ mod tests {
                 readonly_indexes: vec![1],
             }],
         });
-        let transaction = VersionedTransaction {
-            signatures: vec![Signature::default(), Signature::default()],
-            message,
-        };
+        let transaction = VersionedTransaction::new_unsigned(message);
 
         let accounts = vec![
             (fee_payer, empty_account(10000000)),
