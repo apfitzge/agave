@@ -469,7 +469,7 @@ mod tests {
 
     fn sample_transaction() -> VersionedTransaction {
         VersionedTransaction {
-            signatures: vec![Signature::from([1; 64])],
+            signatures: vec![Signature::from([1; 64])].into(),
             message: VersionedMessage::Legacy(Message::new(
                 &[Instruction::new_with_bytes(
                     Pubkey::new_unique(),
@@ -734,7 +734,7 @@ mod tests {
             11,
             23,
             31,
-            &transaction.signatures[0],
+            &transaction.index_key().unwrap(),
             &transaction,
             Some(&loaded_addresses),
         );
@@ -759,7 +759,7 @@ mod tests {
         );
         assert_eq!(
             enabled_notifications[0].signature,
-            transaction.signatures[0]
+            transaction.index_key().unwrap()
         );
         assert_eq!(enabled_notifications[0].transaction, transaction);
         assert_eq!(
@@ -786,7 +786,7 @@ mod tests {
         };
         let transaction = sample_transaction();
         let deshred_info = ReplicaDeshredTransactionInfo {
-            signature: &transaction.signatures[0],
+            signature: &transaction.index_key().unwrap(),
             is_vote: false,
             transaction: &transaction,
             loaded_addresses: None,

@@ -107,13 +107,13 @@ impl SerializableMessage for v1::Message {
 /// Trait used to add support for versioned transactions to RPC APIs while
 /// retaining backwards compatibility
 pub trait SerializableTransaction: SchemaWrite<DefaultConfig, Src = Self> {
-    fn get_signature(&self) -> &Signature;
+    fn get_signature(&self) -> Signature;
     fn get_recent_blockhash(&self) -> &Hash;
     fn uses_durable_nonce(&self) -> bool;
 }
 impl SerializableTransaction for Transaction {
-    fn get_signature(&self) -> &Signature {
-        &self.signatures[0]
+    fn get_signature(&self) -> Signature {
+        self.signatures[0]
     }
     fn get_recent_blockhash(&self) -> &Hash {
         &self.message.recent_blockhash
@@ -123,8 +123,9 @@ impl SerializableTransaction for Transaction {
     }
 }
 impl SerializableTransaction for VersionedTransaction {
-    fn get_signature(&self) -> &Signature {
-        &self.signatures[0]
+    fn get_signature(&self) -> Signature {
+        self.index_key()
+            .expect("signed transaction has an index key")
     }
     fn get_recent_blockhash(&self) -> &Hash {
         self.message.recent_blockhash()
@@ -5473,7 +5474,7 @@ mod tests {
         .unwrap();
 
         let signature = rpc_client.send_transaction(&tx);
-        assert_eq!(signature.unwrap(), tx.signatures[0]);
+        assert_eq!(signature.unwrap(), tx.index_key().unwrap());
 
         let rpc_client = RpcClient::new_mock("fails".to_string());
 

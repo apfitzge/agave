@@ -5545,10 +5545,12 @@ impl Bank {
     pub fn max_transaction_size(&self, version: TransactionVersion) -> usize {
         match version {
             TransactionVersion::Legacy | TransactionVersion::V0 => PACKET_DATA_SIZE,
-            TransactionVersion::V1 if self.feature_set.snapshot().increase_tx_v1_size_limit => {
+            TransactionVersion::V1 | TransactionVersion::V2
+                if self.feature_set.snapshot().increase_tx_v1_size_limit =>
+            {
                 MAX_V1_TRANSACTION_SIZE_SIMD_0742
             }
-            TransactionVersion::V1 => MAX_V1_TRANSACTION_SIZE,
+            TransactionVersion::V1 | TransactionVersion::V2 => MAX_V1_TRANSACTION_SIZE,
         }
     }
 
@@ -5603,7 +5605,9 @@ impl Bank {
         view: &SanitizedTransactionView<D>,
     ) -> std::result::Result<(Option<LoadedAddresses>, Slot), AddressLoaderError> {
         match view.version() {
-            TransactionVersion::Legacy | TransactionVersion::V1 => Ok((None, u64::MAX)),
+            TransactionVersion::Legacy | TransactionVersion::V1 | TransactionVersion::V2 => {
+                Ok((None, u64::MAX))
+            }
             TransactionVersion::V0 => self
                 .load_addresses_from_ref(view.address_table_lookup_iter())
                 .map(|(loaded_addresses, deactivation_slot)| {

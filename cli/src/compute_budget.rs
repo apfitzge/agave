@@ -8,7 +8,6 @@ use {
     solana_pubkey::Pubkey,
     solana_rpc_client::nonblocking::rpc_client::RpcClient,
     solana_rpc_client_api::config::RpcSimulateTransactionConfig,
-    solana_signature::Signature,
     solana_transaction::versioned::VersionedTransaction,
 };
 
@@ -30,13 +29,7 @@ async fn simulate_for_compute_unit_limit_unchecked(
     rpc_client: &RpcClient,
     message: VersionedMessage,
 ) -> Result<u32, Box<dyn std::error::Error>> {
-    let transaction = VersionedTransaction {
-        signatures: vec![
-            Signature::default();
-            usize::from(message.header().num_required_signatures)
-        ],
-        message,
-    };
+    let transaction = VersionedTransaction::new_unsigned(message);
     let simulate_result = rpc_client
         .simulate_transaction_with_config(
             &transaction,
@@ -75,7 +68,7 @@ pub(crate) async fn simulate_and_update_compute_unit_limit(
         return Ok(None);
     }
     let has_compute_unit_limit = match message {
-        VersionedMessage::V1(message) => {
+        VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
             message.config.compute_unit_limit.is_some()
                 && (compute_unit_price.is_some() || message.config.priority_fee.is_some())
         }
@@ -117,7 +110,7 @@ pub(crate) fn set_compute_unit_limit(
     let (instructions, account_keys) = match message {
         VersionedMessage::Legacy(message) => (&mut message.instructions, &message.account_keys),
         VersionedMessage::V0(message) => (&mut message.instructions, &message.account_keys),
-        VersionedMessage::V1(message) => {
+        VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
             message.config.compute_unit_limit = Some(limit);
             if let Some(price) = compute_unit_price {
                 message.config.priority_fee = Some(priority_fee(price, limit));
@@ -160,7 +153,7 @@ mod tests {
             let (instructions, account_keys) = match message {
                 VersionedMessage::Legacy(message) => (&message.instructions, &message.account_keys),
                 VersionedMessage::V0(message) => (&message.instructions, &message.account_keys),
-                VersionedMessage::V1(_) => unreachable!(),
+                VersionedMessage::V1(_) | VersionedMessage::V2(_) => unreachable!(),
             };
             let index = get_compute_unit_limit_instruction_index(instructions, account_keys)
                 .expect("compute unit limit instruction");
@@ -208,7 +201,7 @@ mod tests {
         for message in &mut messages {
             set_compute_unit_limit(message, u32::MAX, Some(1_000_000));
             let (instructions, account_keys) = match message {
-                VersionedMessage::V1(message) => {
+                VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
                     assert_eq!(
                         message.config.compute_unit_limit,
                         Some(MAX_COMPUTE_UNIT_LIMIT)

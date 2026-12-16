@@ -1081,7 +1081,7 @@ fn test_write_persist_transaction_status() {
             .transactions
             .into_iter()
             .map(|VersionedTransactionWithStatusMeta { transaction, meta }| {
-                (transaction.signatures[0], meta.status)
+                (transaction.index_key().unwrap(), meta.status)
             })
             .collect();
         let expected_tx_results = vec![

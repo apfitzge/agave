@@ -306,9 +306,10 @@ mod tests {
 
         assert_eq!(parsed_entry_views.len(), 1);
         assert_eq!(parsed_entry_views[0].transactions.len(), 1);
-        assert_eq!(
-            parsed_entry_views[0].transactions[0].signatures(),
-            source_transaction.signatures.as_slice()
+        assert!(
+            parsed_entry_views[0].transactions[0]
+                .signatures()
+                .eq(source_transaction.signatures.iter())
         );
     }
 
@@ -328,13 +329,15 @@ mod tests {
 
         let parsed_transaction_views = &parsed_entry_views[0].transactions;
         assert_eq!(parsed_transaction_views.len(), 2);
-        assert_eq!(
-            parsed_transaction_views[0].signatures(),
-            first_source_transaction.signatures.as_slice()
+        assert!(
+            parsed_transaction_views[0]
+                .signatures()
+                .eq(first_source_transaction.signatures.iter())
         );
-        assert_eq!(
-            parsed_transaction_views[1].signatures(),
-            second_source_transaction.signatures.as_slice()
+        assert!(
+            parsed_transaction_views[1]
+                .signatures()
+                .eq(second_source_transaction.signatures.iter())
         );
     }
 

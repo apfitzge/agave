@@ -258,13 +258,25 @@ strip = true
 workspace = true
 
 [patch.crates-io]
+agave-transaction-view = { git = "https://github.com/blueshift-gg/agave-sdk", rev = "c166a83aac9916df582248527c81256b0e2aec05" }
+solana-message = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-svm-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
 librocksdb-sys = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
 rocksdb = { git = "https://github.com/anza-xyz/rust-rocksdb", rev = "4dba80dfe9434e595a971f5b2985ff9ba4fb31e7" }
 
-# Share SDK types with solana-typed-signature from the transaction-v2 branch.
+# Use the workspace's SDK versions for the fork's unchanged dependencies.
 [patch."https://github.com/blueshift-gg/solana-sdk"]
 solana-address = { version = "2.9.1", registry = "crates-io" }
+solana-hash = { version = "4.7.0", registry = "crates-io" }
+solana-instruction = { version = "4.0.0", registry = "crates-io" }
+solana-instruction-error = { version = "3.1.0", registry = "crates-io" }
+solana-pubkey = { version = "4.4.0", registry = "crates-io" }
+solana-sanitize = { version = "3.0.1", registry = "crates-io" }
 solana-sdk-ids = { version = "3.1.0", registry = "crates-io" }
 solana-sha256-hasher = { version = "3.1.0", registry = "crates-io" }
+solana-short-vec = { version = "3.3.0", registry = "crates-io" }
 solana-signature = { version = "3.6.0", registry = "crates-io" }
 solana-signer = { version = "4.0.0", registry = "crates-io" }
+solana-transaction-error = { version = "4.1.0", registry = "crates-io" }

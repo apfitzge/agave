@@ -10,7 +10,7 @@ pub(crate) fn json_encode_transaction(transaction: &VersionedTransaction) -> Enc
         signatures: transaction
             .signatures
             .iter()
-            .map(ToString::to_string)
+            .map(|sig| sig.to_string())
             .collect(),
         message: UiMessage::Raw(UiRawMessage::from(&transaction.message)),
     })

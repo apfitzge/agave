@@ -2685,7 +2685,7 @@ pub mod tests {
             program_id,
             bank.last_blockhash(),
         );
-        let signature = tx.signatures[0];
+        let signature = tx.index_key().unwrap();
         let entry = entry::next_versioned_entry(&bank.last_blockhash(), 1, vec![tx]);
 
         let result = process_entries_with_pool_for_tests(&pool, &bank, vec![entry]);

@@ -167,8 +167,8 @@ pub fn signed_transaction_with_size(
                 TransactionVersion::V0 => VersionedMessage::V0(
                     v0::Message::try_compile(&payer_key, &[instruction], &[], blockhash).unwrap(),
                 ),
-                TransactionVersion::V1 => VersionedMessage::V1(
-                    v1::Message::try_compile_with_config(
+                TransactionVersion::V1 | TransactionVersion::V2 => {
+                    let message = v1::Message::try_compile_with_config(
                         &payer_key,
                         &[instruction],
                         blockhash,
@@ -176,8 +176,13 @@ pub fn signed_transaction_with_size(
                             .with_compute_unit_limit(1000)
                             .with_loaded_accounts_data_size_limit(64 * 1024),
                     )
-                    .unwrap(),
-                ),
+                    .unwrap();
+                    if matches!(version, TransactionVersion::V2) {
+                        VersionedMessage::V2(message)
+                    } else {
+                        VersionedMessage::V1(message)
+                    }
+                }
             };
         VersionedTransaction::try_new(message, &[payer]).unwrap()
     };

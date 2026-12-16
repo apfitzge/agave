@@ -1615,8 +1615,7 @@ mod tests {
         let sanitized_txs = vec![
             SanitizedTransaction::new_for_tests(
                 sanitized_message,
-                vec![Signature::new_unique()],
-                false,
+                vec![Signature::new_unique()].into(),
             );
             2
         ];
@@ -1796,8 +1795,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let loaded_transaction = LoadedTransaction {
@@ -1890,8 +1888,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let loaded_transaction = LoadedTransaction {

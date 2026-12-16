@@ -33,7 +33,7 @@ impl TryFrom<(&SanitizedMessage, &FeatureSet)> for TransactionConfiguration {
                     compute_unit_limit: limits.compute_unit_limit,
                 })
             }
-            SanitizedMessage::V1(message) => {
+            SanitizedMessage::V1(message) | SanitizedMessage::V2(message) => {
                 let updated_heap_bytes = message
                     .message
                     .config

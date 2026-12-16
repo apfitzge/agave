@@ -54,11 +54,7 @@ pub fn verify_transaction_view_signatures<const SANITIZED: bool, D: AsRef<[u8]>>
     if signers.is_empty() {
         return false;
     }
-    verify_signatures(
-        view.signatures().iter().map(TypedSignature::from),
-        signers,
-        view.message_data(),
-    )
+    verify_signatures(view.signatures(), signers, view.message_data())
 }
 
 fn verify_signatures<'a>(
@@ -197,6 +193,24 @@ mod tests {
         .unwrap();
 
         VersionedTransaction::try_new(VersionedMessage::V1(message), &[&payer]).unwrap()
+    }
+
+    fn test_tx_v2() -> VersionedTransaction {
+        let payer = MlDsa44Keypair::from_seed(&[7; 32]);
+        let sender = Keypair::new();
+        let message = solana_message::v1::Message::try_compile_with_config(
+            &payer.address(),
+            &[system_instruction::transfer(
+                &sender.pubkey(),
+                &Pubkey::new_unique(),
+                1,
+            )],
+            Hash::new_unique(),
+            solana_message::v1::TransactionConfig::empty(),
+        )
+        .unwrap();
+        VersionedTransaction::try_new_typed(VersionedMessage::V2(message), &[&payer, &sender])
+            .unwrap()
     }
 
     fn packet_from_num_sigs(required_num_sigs: u8, actual_num_sigs: usize) -> BytesPacket {
@@ -359,10 +373,9 @@ mod tests {
         let tx = test_tx();
         let mut data = wincode::serialize(&tx).unwrap();
 
-        // Set message version to 2. V1 is supported by transaction-view, but
-        // still explicitly feature-gated by sigverify.
+        // Legacy-framed messages only support V0.
         const MESSAGE_OFFSET: usize = 1 + core::mem::size_of::<Signature>();
-        data[MESSAGE_OFFSET] = MESSAGE_VERSION_PREFIX + 2;
+        data[MESSAGE_OFFSET] = MESSAGE_VERSION_PREFIX + 3;
 
         let mut packet = BytesPacket::from_bytes(None, Bytes::from(data));
         assert!(!sigverify::verify_packet(&mut packet, no_size_limit));
@@ -572,6 +585,8 @@ mod tests {
         assert!(!verify_packet(&mut packet, no_size_limit));
     }
 
+    #[test_case(TransactionVersion::V2, false; "v2 at limit")]
+    #[test_case(TransactionVersion::V2, true; "v2 over limit")]
     #[test_case(TransactionVersion::Legacy, false; "legacy at limit")]
     #[test_case(TransactionVersion::Legacy, true; "legacy over limit")]
     #[test_case(TransactionVersion::V1, false; "v1 at limit")]
@@ -584,6 +599,7 @@ mod tests {
             TransactionVersion::Legacy => wincode::serialize(&test_tx()).unwrap(),
             TransactionVersion::V0 => unreachable!(),
             TransactionVersion::V1 => wincode::serialize(&test_tx_v1()).unwrap(),
+            TransactionVersion::V2 => wincode::serialize(&test_tx_v2()).unwrap(),
         };
         let limit = if over_limit {
             data.len() - 1

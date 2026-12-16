@@ -518,8 +518,7 @@ dependencies = [
 [[package]]
 name = "agave-transaction-view"
 version = "10.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22fa8b40a3761cd849cfe800c59f6413cbb22dcaf506bf3495f6f67acd3a125f"
+source = "git+https://github.com/blueshift-gg/agave-sdk?rev=c166a83aac9916df582248527c81256b0e2aec05#c166a83aac9916df582248527c81256b0e2aec05"
 dependencies = [
  "solana-hash",
  "solana-message",
@@ -530,6 +529,7 @@ dependencies = [
  "solana-signature",
  "solana-svm-transaction",
  "solana-transaction",
+ "solana-typed-signature",
 ]
 
 [[package]]
@@ -7293,8 +7293,7 @@ dependencies = [
 [[package]]
 name = "solana-message"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e850dc12128011de32eaee7628faf59d94d6366ffa25a986714d8449eed65ac5"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
 dependencies = [
  "blake3",
  "serde",
@@ -8021,6 +8020,7 @@ dependencies = [
  "solana-transaction",
  "solana-transaction-context",
  "solana-transaction-error",
+ "solana-typed-signature",
  "wincode",
 ]
 
@@ -8565,15 +8565,14 @@ dependencies = [
 [[package]]
 name = "solana-svm-transaction"
 version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd7d666492c0930df25d2def2be8e84a5fcd7a65b5ec36f4247f6add6b71ef8b"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
 dependencies = [
  "solana-hash",
  "solana-message",
  "solana-pubkey 4.4.0",
  "solana-sdk-ids",
- "solana-signature",
  "solana-transaction",
+ "solana-typed-signature",
 ]
 
 [[package]]
@@ -8773,8 +8772,7 @@ dependencies = [
 [[package]]
 name = "solana-transaction"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "374eb9cc515ba9928405a6e409dc3c7b2d88030f2ed1bd3226bc9b86b9357369"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
 dependencies = [
  "serde",
  "serde_derive",
@@ -8789,6 +8787,7 @@ dependencies = [
  "solana-signature",
  "solana-signer",
  "solana-transaction-error",
+ "solana-typed-signature",
  "wincode",
 ]
 

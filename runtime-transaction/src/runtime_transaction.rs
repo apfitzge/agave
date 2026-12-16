@@ -18,7 +18,6 @@ use {
     solana_hash::Hash,
     solana_message::{AccountKeys, TransactionSignatureDetails},
     solana_pubkey::Pubkey,
-    solana_signature::Signature,
     solana_svm_transaction::{
         instruction::SVMInstruction,
         message_address_table_lookup::SVMMessageAddressTableLookup,
@@ -26,6 +25,7 @@ use {
         svm_transaction::SVMStaticTransaction,
     },
     solana_transaction::{TransactionError, versioned::TransactionVersion},
+    solana_typed_signature::TypedSignature,
 };
 
 mod sdk_transactions;
@@ -170,11 +170,11 @@ impl<T: SVMMessage> SVMMessage for RuntimeTransaction<T> {
 }
 
 impl<T: SVMStaticTransaction> SVMStaticTransaction for RuntimeTransaction<T> {
-    fn signature(&self) -> &Signature {
+    fn signature(&self) -> TypedSignature<'_> {
         self.transaction.signature()
     }
 
-    fn signatures(&self) -> &[Signature] {
-        self.transaction.signatures()
+    fn signatures_iter(&self) -> impl Iterator<Item = TypedSignature<'_>> {
+        self.transaction.signatures_iter()
     }
 }

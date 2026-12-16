@@ -209,9 +209,8 @@ where
         self.transactions.par_iter().try_for_each(|tx| {
             if tx
                 .signatures()
-                .iter()
                 .zip(tx.static_account_keys())
-                .all(|(signature, pubkey)| signature.verify(pubkey.as_ref(), tx.message_data()))
+                .all(|(signature, pubkey)| signature.verify(pubkey, tx.message_data()))
             {
                 Ok(())
             } else {
@@ -308,9 +307,9 @@ pub fn hash_signatures(signatures: impl IntoIterator<Item = impl AsRef<[u8]>>) -
 
 // PoH commits only to the signature, excluding the scheme, bump and public key.
 fn signature_bytes<'a>(
-    signatures: impl Iterator<Item = impl Into<TypedSignature<'a>>>,
+    signatures: impl Iterator<Item = TypedSignature<'a>>,
 ) -> impl Iterator<Item = &'a [u8]> {
-    signatures.map(|signature| signature.into().signature())
+    signatures.map(|signature| signature.signature())
 }
 
 pub fn hash_transactions(transactions: &[VersionedTransaction]) -> Hash {
@@ -684,7 +683,7 @@ mod tests {
 
     fn simple_v1_transaction_for_deserialization_tests() -> VersionedTransaction {
         VersionedTransaction {
-            signatures: vec![Signature::default()],
+            signatures: vec![Signature::default()].into(),
             message: VersionedMessage::V1(v1::Message {
                 header: MessageHeader {
                     num_required_signatures: 1,
@@ -878,19 +877,24 @@ mod tests {
         assert!(e0.verify(&zero, &thread_pool).status());
 
         // Clear signature of the first transaction, see that it does not verify
-        let orig_sig = e0[0].transactions[0].signatures[0];
-        e0[0].transactions[0].signatures[0] = Signature::default();
+        let orig_sig = *e0[0].transactions[0]
+            .signatures
+            .first()
+            .unwrap()
+            .as_ed25519()
+            .unwrap();
+        e0[0].transactions[0]
+            .signatures
+            .set(0, (&Signature::default()).into());
         assert!(!e0.verify(&zero, &thread_pool).status());
 
         // restore original signature
-        e0[0].transactions[0].signatures[0] = orig_sig;
+        e0[0].transactions[0].signatures.set(0, (&orig_sig).into());
         assert!(e0.verify(&zero, &thread_pool).status());
 
         // Resize signatures and see verification fails.
         let len = e0[0].transactions[0].signatures.len();
-        e0[0].transactions[0]
-            .signatures
-            .resize(len - 1, Signature::default());
+        e0[0].transactions[0].signatures.truncate(len - 1);
         assert!(!e0.verify(&zero, &thread_pool).status());
 
         // Pass an entry with no transactions

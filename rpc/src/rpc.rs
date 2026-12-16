@@ -2976,8 +2976,10 @@ pub mod rpc_full {
     use {
         super::*,
         agave_transaction_view::message_view::SanitizedMessageView,
-        solana_runtime_transaction::transaction_meta::TransactionMeta,
-        solana_svm_transaction::{svm_message::SVMMessage, svm_transaction::SVMStaticTransaction},
+        solana_runtime_transaction::{
+            transaction_meta::TransactionMeta, transaction_with_meta::StaticTransactionWithMeta,
+        },
+        solana_svm_transaction::svm_message::SVMMessage,
         solana_transaction_status::{
             UiInnerInstructions, UiLoadedAddresses, parse_ui_inner_instructions,
         },
@@ -3357,7 +3359,7 @@ pub mod rpc_full {
             let transaction = resolve_transaction_view(sanitized_transaction_view, preflight_bank)?;
             let blockhash = *transaction.recent_blockhash();
             let message_hash = *transaction.message_hash();
-            let signature = *transaction.signature();
+            let signature = transaction.index_key();
 
             let mut last_valid_block_height = preflight_bank
                 .get_blockhash_last_valid_block_height(&blockhash)
@@ -4511,10 +4513,10 @@ pub mod tests {
             let mut signatures = Vec::new();
             let legacy_tx =
                 VersionedTransaction::try_new(legacy_message, &[&self.mint_keypair]).unwrap();
-            signatures.push(legacy_tx.signatures[0]);
+            signatures.push(legacy_tx.index_key().unwrap());
             let version_0_tx =
                 VersionedTransaction::try_new(version_0_message, &[&self.mint_keypair]).unwrap();
-            signatures.push(version_0_tx.signatures[0]);
+            signatures.push(version_0_tx.index_key().unwrap());
             let entry1 = next_versioned_entry(&recent_blockhash, 1, vec![legacy_tx]);
             let entry2 = next_versioned_entry(&entry1.hash, 1, vec![version_0_tx]);
             let entries = vec![entry1, entry2];

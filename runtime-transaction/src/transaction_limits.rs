@@ -142,7 +142,7 @@ fn validate_transaction_count_limits(
         TransactionVersion::Number(1) => (Some(MAX_V1_SIGNATURES), Some(MAX_V1_ACCOUNTS)),
         TransactionVersion::Number(_) => return Err(TransactionError::SanitizeFailure),
     };
-    if max_signatures.is_some_and(|max| transaction.signatures().len() > max)
+    if max_signatures.is_some_and(|max| transaction.num_transaction_signatures() > max as u64)
         || max_accounts.is_some_and(|max| transaction.static_account_keys().len() > max)
         || transaction.num_instructions() > MAX_INSTRUCTION_TRACE_LENGTH
     {
@@ -231,16 +231,23 @@ mod tests {
                 instructions,
                 address_table_lookups: vec![],
             }),
-            TransactionVersion::V1 => VersionedMessage::V1(v1::Message {
-                header,
-                account_keys,
-                lifetime_specifier: Hash::default(),
-                instructions,
-                config: v1::TransactionConfig::default(),
-            }),
+            TransactionVersion::V1 | TransactionVersion::V2 => {
+                let message = v1::Message {
+                    header,
+                    account_keys,
+                    lifetime_specifier: Hash::default(),
+                    instructions,
+                    config: v1::TransactionConfig::default(),
+                };
+                if matches!(version, TransactionVersion::V2) {
+                    VersionedMessage::V2(message)
+                } else {
+                    VersionedMessage::V1(message)
+                }
+            }
         };
         VersionedTransaction {
-            signatures: vec![Signature::default()],
+            signatures: vec![Signature::default()].into(),
             message,
         }
     }
@@ -277,7 +284,9 @@ mod tests {
                     message.account_keys[1] = message.account_keys[0]
                 }
                 VersionedMessage::V0(message) => message.account_keys[1] = message.account_keys[0],
-                VersionedMessage::V1(message) => message.account_keys[1] = message.account_keys[0],
+                VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
+                    message.account_keys[1] = message.account_keys[0]
+                }
             }
 
             let bytes = wincode::serialize(&tx).unwrap();
@@ -388,13 +397,32 @@ mod tests {
                     TransactionVersion::V1 if accounts > 255 => {}
                     TransactionVersion::Legacy
                     | TransactionVersion::V0
-                    | TransactionVersion::V1 => {
+                    | TransactionVersion::V1
+                    | TransactionVersion::V2 => {
                         assert_view_constructors(&wincode::serialize(&tx).unwrap(), valid);
                     }
                 }
                 assert_sdk_constructor(tx, valid);
             }
         }
+    }
+
+    #[test]
+    fn v2_index_key_uses_message_hash_even_for_ed25519() {
+        let tx = transaction(TransactionVersion::V2, vec![instruction(1, 0)]);
+        let bytes = wincode::serialize(&tx).unwrap();
+        let view = SanitizedTransactionView::try_new_sanitized(&bytes[..]).unwrap();
+        let hash = VersionedMessage::hash_raw_message(view.message_data());
+        let key = crate::transaction_with_meta::signature_index_key(&view, &hash);
+        assert_eq!(key, solana_transaction::txid::index_key(&hash));
+        assert_eq!(Some(key), tx.index_key());
+    }
+
+    #[test]
+    fn reject_v2_transactions() {
+        let tx = transaction(TransactionVersion::V2, vec![instruction(1, 0)]);
+        assert_view_constructors(&wincode::serialize(&tx).unwrap(), false);
+        assert_sdk_constructor(tx, false);
     }
 
     fn v1_transaction(signatures: u8, accounts: usize) -> VersionedTransaction {
@@ -404,7 +432,7 @@ mod tests {
         };
         message.header.num_required_signatures = signatures;
         message.account_keys = (0..accounts).map(|_| Pubkey::new_unique()).collect();
-        tx.signatures = vec![Signature::default(); usize::from(signatures)];
+        tx.signatures = vec![Signature::default(); usize::from(signatures)].into();
         tx
     }
 

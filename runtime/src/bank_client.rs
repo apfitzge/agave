@@ -48,7 +48,7 @@ impl AsyncClient for BankClient {
         &self,
         transaction: VersionedTransaction,
     ) -> Result<Signature> {
-        let signature = transaction.signatures.first().cloned().unwrap_or_default();
+        let signature = transaction.index_key().unwrap_or_default();
         let transaction_sender = self.transaction_sender.clone();
         transaction_sender.send(transaction).unwrap();
         Ok(signature)

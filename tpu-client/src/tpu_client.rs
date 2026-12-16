@@ -256,7 +256,9 @@ where
         let wire_transaction =
             wincode::serialize(&transaction).expect("serialize Transaction in send_batch");
         self.send_wire_transaction(wire_transaction);
-        Ok(transaction.signatures[0])
+        Ok(transaction
+            .index_key()
+            .expect("signed transaction has an index key"))
     }
 
     fn async_send_versioned_transaction_batch(

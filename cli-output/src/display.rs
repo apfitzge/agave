@@ -17,7 +17,6 @@ use {
     },
     solana_packet::PACKET_DATA_WINCODE_CONFIG,
     solana_pubkey::Pubkey,
-    solana_signature::Signature,
     solana_stake_interface as stake,
     solana_transaction::versioned::{TransactionVersion, VersionedTransaction},
     solana_transaction_status_client_types::{
@@ -227,7 +226,7 @@ fn write_transaction<W: io::Write>(
 
     write_version(w, transaction.version(), prefix)?;
     write_recent_blockhash(w, message.recent_blockhash(), prefix)?;
-    write_signatures(w, &transaction.signatures, sigverify_status, prefix)?;
+    write_signatures(w, transaction.signatures.iter(), sigverify_status, prefix)?;
 
     let reserved_account_keys = ReservedAccountKeys::new_all_activated().active;
     for (account_index, account) in account_keys.iter().enumerate() {
@@ -272,7 +271,7 @@ fn write_transaction<W: io::Write>(
         write_address_table_lookups(w, address_table_lookups, prefix)?;
     }
 
-    if let VersionedMessage::V1(message) = message {
+    if let VersionedMessage::V1(message) | VersionedMessage::V2(message) = message {
         write_transaction_config(w, &message.config, prefix)?;
     }
 
@@ -371,7 +370,7 @@ fn write_recent_blockhash<W: io::Write>(
 
 fn write_signatures<W: io::Write>(
     w: &mut W,
-    signatures: &[Signature],
+    signatures: impl ExactSizeIterator<Item = impl std::fmt::Display>,
     sigverify_status: Option<&[CliSignatureVerificationStatus]>,
     prefix: &str,
 ) -> io::Result<()> {
@@ -381,11 +380,11 @@ fn write_signatures<W: io::Write>(
         vec!["".to_string(); signatures.len()]
     };
     for (signature_index, (signature, sigverify_status)) in
-        signatures.iter().zip(&sigverify_statuses).enumerate()
+        signatures.zip(&sigverify_statuses).enumerate()
     {
         writeln!(
             w,
-            "{prefix}Signature {signature_index}: {signature:?}{sigverify_status}",
+            "{prefix}Signature {signature_index}: {signature}{sigverify_status}",
         )?;
     }
     Ok(())

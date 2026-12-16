@@ -92,6 +92,7 @@ use {
     solana_pubkey::Pubkey,
     solana_rent::Rent,
     solana_reward_info::RewardType,
+    solana_runtime_transaction::transaction_with_meta::StaticTransactionWithMeta,
     solana_sdk_ids::{ed25519_program, incinerator, native_loader, secp256k1_program},
     solana_seed_derivable::SeedDerivable,
     solana_sha256_hasher::hash,
@@ -1932,7 +1933,7 @@ fn test_status_cache_ignores_nonce(case: NonceTestCase, separate_nonce: bool) {
         .is_some();
     assert_eq!(is_message_hash_in_status_cache, is_blockhash_transaction);
 
-    let is_signature_in_status_cache = bank.get_signature_status(tx.signature()).is_some();
+    let is_signature_in_status_cache = bank.get_signature_status(&tx.index_key()).is_some();
     assert!(is_signature_in_status_cache);
 }
 
@@ -7953,7 +7954,7 @@ fn test_collect_transaction_logs() {
     };
     let (logs, mentions) =
         Bank::collect_transaction_logs(&config, &transaction, &execution_details).unwrap();
-    assert_eq!(logs.signature, *transaction.signature());
+    assert_eq!(logs.signature, transaction.index_key());
     assert_eq!(logs.log_messages, vec!["transaction log"]);
     assert!(mentions.is_empty());
 
@@ -8547,6 +8548,27 @@ fn test_verify_and_hash_transaction_sig_len() {
             transaction_view,
             TransactionVerificationMode::FullVerification
         ),
+        Err(TransactionError::SanitizeFailure)
+    );
+}
+
+#[test]
+fn test_v2_execution_disabled() {
+    let GenesisConfigInfo {
+        mut genesis_config, ..
+    } = create_genesis_config_with_leader(42, &solana_pubkey::new_rand(), 42);
+    activate_all_features(&mut genesis_config);
+    let bank = Bank::new_for_tests(&genesis_config);
+    let tx = crate::test_utils::signed_transaction_with_size(
+        TransactionVersion::V2,
+        MAX_V1_TRANSACTION_SIZE,
+        &Keypair::new(),
+        Pubkey::new_unique(),
+        bank.last_blockhash(),
+    );
+    let view = transaction_view_from_versioned_transaction(tx).unwrap();
+    assert_matches!(
+        bank.verify_transaction(view, TransactionVerificationMode::FullVerification),
         Err(TransactionError::SanitizeFailure)
     );
 }

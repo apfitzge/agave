@@ -1435,8 +1435,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
         let result = load_transaction_accounts(
             &mut account_loader,
@@ -1488,8 +1487,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let result = load_transaction_accounts(
@@ -1539,8 +1537,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
         let result = load_transaction_accounts(
             &mut account_loader,
@@ -1583,8 +1580,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
         let result = load_transaction_accounts(
             &mut account_loader,
@@ -1638,8 +1634,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let result = load_transaction_accounts(
@@ -1705,8 +1700,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
         let result = load_transaction_accounts(
             &mut account_loader,
@@ -1759,8 +1753,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let result = load_transaction_accounts(
@@ -1820,8 +1813,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let mut loaded_transaction_data_size =
@@ -1907,8 +1899,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let mut loaded_transaction_data_size =
@@ -2064,8 +2055,7 @@ mod tests {
 
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let validation_result =
@@ -2133,8 +2123,7 @@ mod tests {
         let sanitized_message = new_unchecked_sanitized_message(message);
         let sanitized_transaction = SanitizedTransaction::new_for_tests(
             sanitized_message,
-            vec![Signature::new_unique()],
-            false,
+            vec![Signature::new_unique()].into(),
         );
 
         let validation_result =

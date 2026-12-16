@@ -580,7 +580,9 @@ impl From<&solana_message::VersionedMessage> for UiRawMessage {
         match versioned {
             VersionedMessage::Legacy(message) => UiRawMessage::from(message),
             VersionedMessage::V0(message) => UiRawMessage::from(message),
-            VersionedMessage::V1(message) => UiRawMessage::from(message),
+            VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
+                UiRawMessage::from(message)
+            }
         }
     }
 }
@@ -910,7 +912,7 @@ mod test {
     #[test]
     fn test_decode_v1_wire_transaction() {
         let transaction = VersionedTransaction {
-            signatures: vec![solana_signature::Signature::default()],
+            signatures: vec![solana_signature::Signature::default()].into(),
             message: solana_message::VersionedMessage::V1(solana_message::v1::Message::new(
                 solana_message::MessageHeader {
                     num_required_signatures: 1,

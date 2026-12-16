@@ -236,7 +236,7 @@ impl CompletedDataSetsService {
 
         for entry in entries {
             for tx in &entry.transactions {
-                let Some(signature) = tx.signatures.first() else {
+                let Some(signature) = tx.index_key() else {
                     continue;
                 };
 
@@ -266,7 +266,7 @@ impl CompletedDataSetsService {
                     slot,
                     completed_data_set_starting_shred_index,
                     completed_data_set_ending_shred_index_exclusive,
-                    signature,
+                    &signature,
                     tx,
                     loaded_addresses.as_ref(),
                 );
@@ -279,11 +279,7 @@ impl CompletedDataSetsService {
     fn get_transaction_signatures(entries: Vec<Entry>) -> Vec<Signature> {
         entries
             .into_iter()
-            .flat_map(|e| {
-                e.transactions
-                    .into_iter()
-                    .filter_map(|mut t| t.signatures.drain(..).next())
-            })
+            .flat_map(|e| e.transactions.into_iter().filter_map(|t| t.index_key()))
             .collect::<Vec<Signature>>()
     }
 
@@ -470,8 +466,8 @@ pub mod test {
             Vec::new(),
         ));
         let unsigned_tx = VersionedTransaction {
-            signatures: vec![],
             message: VersionedMessage::Legacy(Message::new(&[], None)),
+            ..VersionedTransaction::default()
         };
         let entries = vec![
             next_versioned_entry(&Hash::default(), 1, vec![legacy_vote_tx.clone()]),
@@ -497,13 +493,16 @@ pub mod test {
             notifications[0].completed_data_set_ending_shred_index_exclusive,
             9
         );
-        assert_eq!(notifications[0].signature, legacy_vote_tx.signatures[0]);
+        assert_eq!(
+            notifications[0].signature,
+            legacy_vote_tx.index_key().unwrap()
+        );
         assert_eq!(notifications[1].completed_data_set_starting_shred_index, 7);
         assert_eq!(
             notifications[1].completed_data_set_ending_shred_index_exclusive,
             9
         );
-        assert_eq!(notifications[1].signature, legacy_tx.signatures[0]);
+        assert_eq!(notifications[1].signature, legacy_tx.index_key().unwrap());
         assert!(
             notifications
                 .iter()

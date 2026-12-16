@@ -40,9 +40,10 @@ solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
 solana-signature = { workspace = true }
 solana-svm-transaction = { workspace = true }
-solana-transaction = { workspace = true, features = ["wincode"] }
+solana-transaction = { workspace = true, features = ["blake3", "wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true }
+solana-typed-signature = { workspace = true }
 wincode = { workspace = true }
 
 [dev-dependencies]
@@ -59,7 +60,6 @@ solana-runtime-transaction = { path = ".", features = ["agave-unstable-api"] }
 solana-signer = { workspace = true }
 solana-system-interface = { workspace = true, features = ["wincode"] }
 solana-system-transaction = { workspace = true }
-solana-transaction = { workspace = true, features = ["blake3"] }
 test-case = { workspace = true }
 
 [[bench]]

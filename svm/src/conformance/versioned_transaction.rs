@@ -6,16 +6,16 @@ use {
 
 pub fn versioned_transaction_from_proto(value: &ProtoSanitizedTransaction) -> VersionedTransaction {
     let message = versioned_message_from_proto(value.message.as_ref().unwrap());
-    let signatures = value
-        .signatures
-        .iter()
-        .map(|signature| Signature::try_from(signature.as_slice()).unwrap())
-        .collect();
-
-    VersionedTransaction {
-        signatures,
+    let mut transaction = VersionedTransaction {
         message,
+        ..VersionedTransaction::default()
+    };
+    for signature in &value.signatures {
+        transaction
+            .signatures
+            .push_ed25519(&Signature::try_from(signature.as_slice()).unwrap());
     }
+    transaction
 }
 
 #[cfg(test)]

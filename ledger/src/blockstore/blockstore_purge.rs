@@ -1,9 +1,22 @@
 use {
     super::*,
     crate::blockstore::error::BlockstoreManualPurgeError,
+    agave_transaction_view::{
+        transaction_version::TransactionVersion, transaction_view::UnsanitizedTransactionView,
+    },
     crossbeam_channel::Sender,
     solana_message::{AccountKeys, v0::LoadedAddresses},
 };
+
+fn signature_index_key<D: AsRef<[u8]>>(tx: &UnsanitizedTransactionView<D>) -> Option<Signature> {
+    if matches!(tx.version(), TransactionVersion::V2) {
+        Some(solana_transaction::txid::index_key(
+            &solana_message::VersionedMessage::txid_raw_message(tx.message_data()),
+        ))
+    } else {
+        tx.signatures().next()?.as_ed25519().copied()
+    }
+}
 
 #[derive(Default)]
 pub struct PurgeStats {
@@ -633,7 +646,7 @@ impl Blockstore {
                 .flatten()
                 .flat_map(|entry| entry.transactions)
             {
-                if let Some(&signature) = transaction.signatures().first()
+                if let Some(signature) = signature_index_key(&transaction)
                     && let Some(meta) = self.read_transaction_status((signature, slot))?
                 {
                     self.stage_transaction_history_deletes(
@@ -679,7 +692,7 @@ impl Blockstore {
         let mut prepare_deletions_timer = Measure::start("prepare_transaction_history_deletions");
 
         for (transaction_index, transaction) in transactions.iter().enumerate() {
-            if let Some(&signature) = transaction.signatures.first() {
+            if let Some(signature) = transaction.index_key() {
                 let meta = self
                     .read_transaction_status((signature, slot))?
                     .ok_or(BlockstoreError::MissingTransactionMetadata)?;
@@ -776,7 +789,7 @@ impl Blockstore {
                     ParsedBlockComponent::EntryBatch(entries) => {
                         for transaction in entries.into_iter().flat_map(|entry| entry.transactions)
                         {
-                            if let Some(&signature) = transaction.signatures().first() {
+                            if let Some(signature) = signature_index_key(&transaction) {
                                 let meta = self.read_transaction_status((signature, slot))?;
                                 self.stage_transaction_history_deletes(
                                     batch,
@@ -1230,7 +1243,7 @@ pub mod tests {
                 .filter(|entry| !entry.is_tick())
                 .cloned()
                 .flat_map(|entry| entry.transactions)
-                .map(|transaction| transaction.signatures[0])
+                .map(|transaction| transaction.index_key().unwrap())
                 .collect::<Vec<Signature>>()[0];
             let random_bytes: Vec<u8> = (0..64).map(|_| rand::random::<u8>()).collect();
             blockstore
@@ -1275,7 +1288,7 @@ pub mod tests {
                 blockstore
                     .write_transaction_status(
                         slot,
-                        transaction.signatures[0],
+                        transaction.index_key().unwrap(),
                         transaction
                             .message
                             .static_account_keys()

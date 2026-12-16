@@ -2667,14 +2667,8 @@ async fn is_unbound_loader_v3_instruction_data_active(rpc_client: &RpcClient) ->
 pub fn calculate_max_chunk_size(baseline_msg: VersionedMessage) -> usize {
     // Reserve one byte for growth of the instruction data length encoding.
     let size_limit = MAX_V1_TRANSACTION_SIZE - 1;
-    let tx_size = wincode::serialized_size(&VersionedTransaction {
-        signatures: vec![
-            Signature::default();
-            baseline_msg.header().num_required_signatures as usize
-        ],
-        message: baseline_msg,
-    })
-    .unwrap() as usize;
+    let tx_size = wincode::serialized_size(&VersionedTransaction::new_unsigned(baseline_msg))
+        .unwrap() as usize;
     size_limit.saturating_sub(tx_size)
 }
 
@@ -3536,13 +3530,7 @@ mod tests {
         let messages = build(&buffer);
         for message in &messages {
             assert!(message.instructions().len() <= writes_per_message);
-            let transaction = VersionedTransaction {
-                signatures: vec![
-                    Signature::default();
-                    message.header().num_required_signatures as usize
-                ],
-                message: message.clone(),
-            };
+            let transaction = VersionedTransaction::new_unsigned(message.clone());
             assert!(
                 wincode::serialized_size(&transaction).unwrap() as usize <= MAX_V1_TRANSACTION_SIZE
             );

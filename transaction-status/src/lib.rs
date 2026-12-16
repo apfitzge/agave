@@ -443,12 +443,12 @@ impl TransactionWithStatusMeta {
         }
     }
 
-    pub fn transaction_signature(&self) -> &Signature {
+    pub fn transaction_signature(&self) -> Signature {
         match self {
-            Self::MissingMetadata(transaction) => &transaction.signatures[0],
-            Self::Complete(VersionedTransactionWithStatusMeta { transaction, .. }) => {
-                &transaction.signatures[0]
-            }
+            Self::MissingMetadata(transaction) => transaction.signatures[0],
+            Self::Complete(VersionedTransactionWithStatusMeta { transaction, .. }) => transaction
+                .index_key()
+                .expect("committed transaction has an index key"),
         }
     }
 
@@ -573,7 +573,9 @@ impl VersionedTransactionWithStatusMeta {
                 );
                 parse_v0_message_accounts(&loaded_message)
             }
-            VersionedMessage::V1(message) => parse_v1_message_accounts(message),
+            VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
+                parse_v1_message_accounts(message)
+            }
         };
 
         Ok(EncodedTransactionWithStatusMeta {
@@ -582,7 +584,7 @@ impl VersionedTransactionWithStatusMeta {
                     .transaction
                     .signatures
                     .iter()
-                    .map(ToString::to_string)
+                    .map(|sig| sig.to_string())
                     .collect(),
                 account_keys,
             }),
@@ -653,11 +655,11 @@ impl EncodableWithMeta for VersionedTransaction {
                 TransactionBinaryEncoding::Base64,
             ),
             UiTransactionEncoding::Json => EncodedTransaction::Json(UiTransaction {
-                signatures: self.signatures.iter().map(ToString::to_string).collect(),
+                signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
                 message: UiMessage::Raw(UiRawMessage::from(&self.message)),
             }),
             UiTransactionEncoding::JsonParsed => EncodedTransaction::Json(UiTransaction {
-                signatures: self.signatures.iter().map(ToString::to_string).collect(),
+                signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
                 message: match &self.message {
                     VersionedMessage::Legacy(message) => {
                         message.encode(UiTransactionEncoding::JsonParsed)
@@ -665,7 +667,7 @@ impl EncodableWithMeta for VersionedTransaction {
                     VersionedMessage::V0(message) => {
                         message.encode_with_meta(UiTransactionEncoding::JsonParsed, meta)
                     }
-                    VersionedMessage::V1(message) => {
+                    VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
                         message.encode(UiTransactionEncoding::JsonParsed)
                     }
                 },
@@ -691,7 +693,7 @@ impl Encodable for VersionedTransaction {
             ),
             UiTransactionEncoding::Json | UiTransactionEncoding::JsonParsed => {
                 EncodedTransaction::Json(UiTransaction {
-                    signatures: self.signatures.iter().map(ToString::to_string).collect(),
+                    signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
                     message: match &self.message {
                         VersionedMessage::Legacy(message) => {
                             message.encode(UiTransactionEncoding::JsonParsed)
@@ -699,7 +701,7 @@ impl Encodable for VersionedTransaction {
                         VersionedMessage::V0(message) => {
                             message.encode(UiTransactionEncoding::JsonParsed)
                         }
-                        VersionedMessage::V1(message) => {
+                        VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
                             message.encode(UiTransactionEncoding::JsonParsed)
                         }
                     },
@@ -982,7 +984,7 @@ mod test {
         };
 
         let tx = VersionedTransaction {
-            signatures: vec![solana_signature::Signature::from([1u8; 64])],
+            signatures: vec![solana_signature::Signature::from([1u8; 64])].into(),
             message: solana_message::VersionedMessage::V0(message),
         };
 
@@ -1039,7 +1041,7 @@ mod test {
             vec![],
         );
         let transaction = VersionedTransaction {
-            signatures: vec![solana_signature::Signature::default()],
+            signatures: vec![solana_signature::Signature::default()].into(),
             message: solana_message::VersionedMessage::V1(message),
         };
 

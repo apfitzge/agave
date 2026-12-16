@@ -1036,15 +1036,14 @@ impl RpcClient {
         // should not be passed along to confirmation methods. The transaction may or may
         // not have been submitted to the cluster, so callers should verify the success of
         // the correct transaction signature independently.
-        if signature != *transaction.get_signature() {
+        let expected = transaction.get_signature();
+        if signature != expected {
             Err(RpcError::RpcRequestError(format!(
-                "RPC node returned mismatched signature {:?}, expected {:?}",
-                signature,
-                transaction.get_signature()
+                "RPC node returned mismatched signature {signature:?}, expected {expected:?}"
             ))
             .into())
         } else {
-            Ok(*transaction.get_signature())
+            Ok(signature)
         }
     }
 

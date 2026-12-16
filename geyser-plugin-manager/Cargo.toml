@@ -41,7 +41,7 @@ solana-pubkey = { workspace = true }
 solana-rpc = { workspace = true }
 solana-runtime = { workspace = true }
 solana-signature = { workspace = true }
-solana-transaction = { workspace = true }
+solana-transaction = { workspace = true, features = ["blake3"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-status = { workspace = true }
 thiserror = { workspace = true }

@@ -295,7 +295,7 @@ impl From<VersionedTransaction> for generated::Transaction {
             signatures: value
                 .signatures
                 .into_iter()
-                .map(|signature| <Signature as AsRef<[u8]>>::as_ref(&signature).into())
+                .map(|signature| signature.signature().into())
                 .collect(),
             message: Some(value.message.into()),
         }
@@ -304,15 +304,16 @@ impl From<VersionedTransaction> for generated::Transaction {
 
 impl From<generated::Transaction> for VersionedTransaction {
     fn from(value: generated::Transaction) -> Self {
-        Self {
-            signatures: value
-                .signatures
-                .into_iter()
-                .map(Signature::try_from)
-                .collect::<Result<_, _>>()
-                .unwrap(),
+        let mut transaction = Self {
             message: value.message.expect("message is required").into(),
+            ..Self::default()
+        };
+        for signature in value.signatures {
+            transaction
+                .signatures
+                .push_ed25519(&Signature::try_from(signature).unwrap());
         }
+        transaction
     }
 }
 
@@ -411,6 +412,7 @@ impl From<VersionedMessage> for generated::Message {
             VersionedMessage::Legacy(message) => Self::from(message),
             VersionedMessage::V0(message) => Self::from(message),
             VersionedMessage::V1(message) => Self::from(message),
+            VersionedMessage::V2(_) => unreachable!("V2 transactions cannot be committed"),
         }
     }
 }
