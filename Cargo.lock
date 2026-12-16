@@ -8055,6 +8055,7 @@ dependencies = [
  "solana-instruction 4.0.0",
  "solana-keypair",
  "solana-message",
+ "solana-ml-dsa-keypair",
  "solana-packet",
  "solana-pubkey 4.4.0",
  "solana-runtime-transaction",

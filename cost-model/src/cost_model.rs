@@ -314,7 +314,9 @@ mod tests {
         solana_hash::Hash,
         solana_instruction::Instruction,
         solana_keypair::Keypair,
-        solana_message::{Message, compiled_instruction::CompiledInstruction},
+        solana_message::{
+            Message, VersionedMessage, compiled_instruction::CompiledInstruction, v1,
+        },
         solana_runtime_transaction::{
             runtime_transaction::RuntimeTransaction, transaction_with_meta::writable_accounts,
         },
@@ -323,7 +325,11 @@ mod tests {
         solana_svm_transaction::svm_message::SVMStaticMessage,
         solana_system_interface::instruction::{self as system_instruction},
         solana_system_transaction as system_transaction,
-        solana_transaction::Transaction,
+        solana_transaction::{
+            Transaction,
+            sanitized::MessageHash,
+            versioned::{VersionedTransaction, sanitized::SanitizedVersionedTransaction},
+        },
     };
 
     fn test_setup() -> (Keypair, Hash) {
@@ -573,6 +579,49 @@ mod tests {
             CostModel::get_estimated_execution_cost(&simple_transaction, &feature_set);
 
         assert_eq!(expected_execution_cost, programs_execution_cost);
+    }
+
+    #[test]
+    fn test_v2_mixed_signature_cost() {
+        let (sender, blockhash) = test_setup();
+        let transfer = system_instruction::transfer(&sender.pubkey(), &Pubkey::new_unique(), 1);
+        let message = |payer| {
+            v1::Message::try_compile_with_config(
+                &payer,
+                std::slice::from_ref(&transfer),
+                blockhash,
+                v1::TransactionConfig::empty()
+                    .with_compute_unit_limit(10_000)
+                    .with_loaded_accounts_data_size_limit(64 * 1024),
+            )
+            .unwrap()
+        };
+        let feature_set = FeatureSet::all_enabled();
+        let cost = |tx| {
+            let tx = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+                tx,
+                MessageHash::Compute,
+            )
+            .unwrap();
+            CostModel::calculate_cost(&tx, &feature_set)
+        };
+
+        let ed_payer = Keypair::new();
+        let v1 = VersionedTransaction::try_new(
+            VersionedMessage::V1(message(ed_payer.pubkey())),
+            &[&ed_payer, &sender],
+        )
+        .unwrap();
+        let ml_payer = solana_ml_dsa_keypair::MlDsa44Keypair::from_seed(&[7; 32]);
+        let v2 = VersionedTransaction::try_new_typed(
+            VersionedMessage::V2(message(ml_payer.address())),
+            &[&ml_payer, &sender],
+        )
+        .unwrap();
+
+        let v2_cost = cost(v2);
+        assert_eq!(v2_cost.signature_cost(), 2 * SIGNATURE_COST);
+        assert_eq!(v2_cost.sum(), cost(v1).sum());
     }
 
     #[test]

@@ -54,6 +54,7 @@ solana-cost-model = { path = ".", features = ["agave-unstable-api", "dev-context
 solana-hash = { workspace = true, features = ["atomic"] }
 solana-instruction = { workspace = true }
 solana-keypair = { workspace = true }
+solana-ml-dsa-keypair = { workspace = true }
 solana-pubkey = { workspace = true, features = ["rand"] }
 solana-runtime-transaction = { path = "../runtime-transaction", features = ["agave-unstable-api", "dev-context-only-utils"] }
 solana-signer = { workspace = true }
