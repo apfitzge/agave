@@ -7234,10 +7234,8 @@ pub mod tests {
             .clone_without_scheduler();
         let submitted: VersionedTransaction =
             wincode::deserialize(&queued.wire_transaction).unwrap();
-        bank.process_transaction_with_metadata(submitted)
-            .unwrap()
-            .status
-            .unwrap();
+        let entry = next_versioned_entry(&bank.last_blockhash(), 1, vec![submitted]);
+        rpc.overwrite_working_bank_entries(vec![entry]);
         bank.freeze();
         assert_eq!(bank.get_balance(&recipient), amount);
         rpc.meta.optimistically_confirmed_bank.write().unwrap().bank = bank.clone();
@@ -7249,6 +7247,41 @@ pub mod tests {
             status.confirmation_status,
             Some(TransactionConfirmationStatus::Confirmed)
         );
+
+        let get_transaction = || -> Option<EncodedConfirmedTransactionWithStatusMeta> {
+            parse_success_result(rpc.handle_request_sync(create_test_request(
+                "getTransaction",
+                Some(json!([signature, {
+                    "commitment": "confirmed",
+                    "encoding": "base64",
+                    "maxSupportedTransactionVersion": 2,
+                }])),
+            )))
+        };
+        let address_history = || -> Vec<RpcConfirmedTransactionStatusWithSignature> {
+            parse_success_result(rpc.handle_request_sync(create_test_request(
+                "getSignaturesForAddress",
+                Some(json!([payer.address().to_string(), {"commitment": "confirmed"}])),
+            )))
+        };
+        let stored = get_transaction().unwrap();
+        assert_eq!(stored.slot, bank.slot());
+        assert_eq!(stored.transaction_index, Some(0));
+        assert_eq!(
+            stored.transaction.version,
+            Some(TransactionVersion::Number(2))
+        );
+        assert_eq!(stored.transaction.transaction.decode(), Some(tx));
+        let history = address_history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].signature, signature);
+        assert_eq!(history[0].transaction_index, stored.transaction_index);
+
+        rpc.blockstore
+            .purge_transaction_history_for_slot_exact(bank.slot())
+            .unwrap();
+        assert!(get_transaction().is_none());
+        assert!(address_history().is_empty());
     }
 
     #[test]

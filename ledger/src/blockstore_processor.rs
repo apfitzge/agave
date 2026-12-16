@@ -132,9 +132,6 @@ impl ExecuteBatchesInternalMetrics {
 ///
 /// Waiting ends the bank's scheduler session; processing further entries against the same bank
 /// requires wrapping it with a freshly taken scheduler again.
-///
-/// This method is for use testing against a single Bank, and assumes `Bank::transaction_count()`
-/// represents the number of transactions executed in this Bank
 #[cfg(feature = "dev-context-only-utils")]
 pub fn process_entries_for_tests(
     bank: &BankWithScheduler,
@@ -178,7 +175,7 @@ fn schedule_entries_for_tests(
     )?;
     unverified_signatures.verify()?;
 
-    let mut entry_starting_index: usize = bank.transaction_count().try_into().unwrap();
+    let mut entry_starting_index: usize = bank.executed_transaction_count().try_into().unwrap();
     let replay_entries = entries.into_iter().map(|entry| {
         let starting_index = entry_starting_index;
         if let EntryType::Transactions(ref transactions) = entry {
