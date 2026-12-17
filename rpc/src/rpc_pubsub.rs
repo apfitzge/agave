@@ -33,7 +33,7 @@ use {
             RpcSignatureResult, RpcVersionInfo, SlotInfo, SlotUpdate,
         },
     },
-    solana_signature::Signature,
+    solana_transaction::txid,
     solana_transaction_status::UiTransactionEncoding,
     std::{str::FromStr, sync::Arc},
 };
@@ -506,7 +506,9 @@ impl RpcSolPubSubInternal for RpcSolPubSubImpl {
     ) -> Result<SubscriptionId> {
         let config = config.unwrap_or_default();
         let params = SignatureSubscriptionParams {
-            signature: param::<Signature>(&signature_str, "signature")?,
+            signature: txid::parse_index_key(&signature_str).ok_or_else(|| {
+                Error::invalid_params("Invalid Request: Invalid signature provided")
+            })?,
             commitment: config.commitment.unwrap_or_default(),
             enable_received_notification: config.enable_received_notification.unwrap_or_default(),
         };
@@ -797,8 +799,9 @@ mod tests {
         // Test "received" for gossip subscription
         let (rpc, mut receiver) = rpc_pubsub_service::test_connection(&rpc_subscriptions);
 
+        let id = tx.message.hash();
         rpc.signature_subscribe(
-            tx.signatures[0].to_string(),
+            txid::to_hex(&id),
             Some(RpcSignatureSubscribeConfig {
                 commitment: Some(CommitmentConfig::confirmed()),
                 enable_received_notification: Some(true),
@@ -806,7 +809,7 @@ mod tests {
         )
         .unwrap();
         let received_slot = 2;
-        rpc_subscriptions.notify_signatures_received((received_slot, vec![tx.signatures[0]]));
+        rpc_subscriptions.notify_signatures_received((received_slot, vec![txid::index_key(&id)]));
 
         // Test signature confirmation notification
         let response = receiver.recv();

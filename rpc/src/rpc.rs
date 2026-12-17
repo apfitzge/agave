@@ -77,7 +77,7 @@ use {
     solana_signer::Signer,
     solana_storage_bigtable::Error as StorageError,
     solana_svm_transaction::svm_message::SVMStaticMessage,
-    solana_transaction::sanitized::MessageHash,
+    solana_transaction::{sanitized::MessageHash, txid},
     solana_transaction_error::TransactionError,
     solana_transaction_status::{
         BlockEncodingOptions, ConfirmedBlock, ConfirmedTransactionStatusWithSignature,
@@ -2203,7 +2203,10 @@ fn verify_hash(input: &str) -> Result<Hash> {
         .map_err(|e| Error::invalid_params(format!("Invalid param: {e:?}")))
 }
 
-fn verify_signature(input: &str) -> Result<Signature> {
+fn parse_index_key(input: &str) -> Result<Signature> {
+    if let Some(id) = txid::from_hex(input) {
+        return Ok(txid::index_key(&id));
+    }
     input
         .parse()
         .map_err(|e| Error::invalid_params(format!("Invalid param: {e:?}")))
@@ -2216,10 +2219,8 @@ fn verify_and_parse_signatures_for_address_params(
     limit: Option<usize>,
 ) -> Result<(Pubkey, Option<Signature>, Option<Signature>, usize)> {
     let address = verify_pubkey(&address)?;
-    let before = before
-        .map(|ref before| verify_signature(before))
-        .transpose()?;
-    let until = until.map(|ref until| verify_signature(until)).transpose()?;
+    let before = before.as_deref().map(parse_index_key).transpose()?;
+    let until = until.as_deref().map(parse_index_key).transpose()?;
     let limit = limit.unwrap_or(MAX_GET_CONFIRMED_SIGNATURES_FOR_ADDRESS2_LIMIT);
 
     if limit == 0 || limit > MAX_GET_CONFIRMED_SIGNATURES_FOR_ADDRESS2_LIMIT {
@@ -3243,7 +3244,7 @@ pub mod rpc_full {
             }
             let mut signatures: Vec<Signature> = vec![];
             for signature_str in signature_strs {
-                match verify_signature(&signature_str) {
+                match parse_index_key(&signature_str) {
                     Ok(signature) => {
                         signatures.push(signature);
                     }
@@ -3696,7 +3697,7 @@ pub mod rpc_full {
             config: Option<RpcEncodingConfigWrapper<RpcTransactionConfig>>,
         ) -> BoxFuture<Result<Option<EncodedConfirmedTransactionWithStatusMeta>>> {
             debug!("get_transaction rpc request received: {signature_str:?}");
-            let signature = verify_signature(&signature_str);
+            let signature = parse_index_key(&signature_str);
             if let Err(err) = signature {
                 return Box::pin(future::err(err));
             }
@@ -7208,7 +7209,8 @@ pub mod tests {
             "sendTransaction",
             Some(json!([encoded, {"encoding": "base64"}])),
         )));
-        let key = solana_transaction::txid::index_key(&tx.message.hash());
+        let key = txid::index_key(&tx.message.hash());
+        let id = txid::to_hex(&tx.message.hash());
         assert_eq!(signature, key.to_string());
         let queued = receiver.try_recv().unwrap();
         assert_eq!(queued.signature, key);
@@ -7219,11 +7221,11 @@ pub mod tests {
             let response: RpcResponse<Vec<Option<TransactionStatus>>> =
                 parse_success_result(rpc.handle_request_sync(create_test_request(
                     "getSignatureStatuses",
-                    Some(json!([[signature], {"commitment": "confirmed"}])),
+                    Some(json!([[signature, id], {"commitment": "confirmed"}])),
                 )));
             response.value
         };
-        assert_eq!(statuses(), [None]);
+        assert_eq!(statuses(), [None, None]);
 
         // Execute the bytes handed to the send service, then publish the confirmed bank.
         let bank = rpc
@@ -7240,6 +7242,7 @@ pub mod tests {
         assert_eq!(bank.get_balance(&recipient), amount);
         rpc.meta.optimistically_confirmed_bank.write().unwrap().bank = bank.clone();
         let statuses = statuses();
+        assert_eq!(statuses[0], statuses[1]);
         let status = statuses[0].as_ref().unwrap();
         assert_eq!(status.slot, bank.slot());
         assert_eq!(status.status, Ok(()));
@@ -7251,7 +7254,7 @@ pub mod tests {
         let get_transaction = |encoding: &str, max_version: u8| {
             rpc.handle_request_sync(create_test_request(
                 "getTransaction",
-                Some(json!([signature, {
+                Some(json!([id, {
                     "commitment": "confirmed",
                     "encoding": encoding,
                     "maxSupportedTransactionVersion": max_version,
@@ -7539,7 +7542,7 @@ pub mod tests {
     }
 
     #[test]
-    fn test_rpc_verify_signature() {
+    fn test_rpc_parse_index_key() {
         let tx = system_transaction::transfer(
             &Keypair::new(),
             &solana_pubkey::new_rand(),
@@ -7547,12 +7550,22 @@ pub mod tests {
             hash(&[0]),
         );
         assert_eq!(
-            verify_signature(&tx.signatures[0].to_string()).unwrap(),
+            parse_index_key(&tx.signatures[0].to_string()).unwrap(),
             tx.signatures[0]
         );
+        let hash = tx.message.hash();
+        let (_, before, until, _) = verify_and_parse_signatures_for_address_params(
+            tx.message.account_keys[0].to_string(),
+            Some(txid::to_hex(&hash)),
+            Some(tx.signatures[0].to_string()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(before, Some(txid::index_key(&hash)));
+        assert_eq!(until, Some(tx.signatures[0]));
         let bad_signature = "a1b2c3d4";
         assert_eq!(
-            verify_signature(bad_signature),
+            parse_index_key(bad_signature),
             Err(Error::invalid_params("Invalid param: WrongSize"))
         );
     }
