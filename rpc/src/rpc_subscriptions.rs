@@ -662,7 +662,7 @@ fn filter_logs_results(
     LastNotifiedSlot,
 ) {
     let responses = logs.into_iter().flatten().map(|log| RpcLogsResponse {
-        signature: log.signature.to_string(),
+        signature: solana_transaction::txid::display_index_key(&log.signature),
         err: log.result.err().map(Into::into),
         logs: log.log_messages,
     });
@@ -3789,6 +3789,31 @@ pub(crate) mod tests {
                 "subscription": subscription_id
             }
         })
+    }
+
+    #[test]
+    fn test_logs_subscribe_hex_txid() {
+        let id = Hash::new_unique();
+        let log = TransactionLogInfo {
+            signature: solana_transaction::txid::index_key(&id),
+            result: Ok(()),
+            log_messages: vec![],
+        };
+        let (mut responses, _) = filter_logs_results(
+            Some(vec![log]),
+            &LogsSubscriptionParams {
+                kind: LogsSubscriptionKind::All,
+                commitment: CommitmentConfig::processed(),
+            },
+            LastNotifiedSlot::default(),
+            Arc::new(Bank::new_for_tests(
+                &create_genesis_config(100).genesis_config,
+            )),
+        );
+        assert_eq!(
+            responses.next().unwrap().signature,
+            solana_transaction::txid::to_hex(&id)
+        );
     }
 
     #[test]

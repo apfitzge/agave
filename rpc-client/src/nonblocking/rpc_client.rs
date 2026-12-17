@@ -997,14 +997,14 @@ impl RpcClient {
             ..config
         };
         let serialized_encoded = serialize_and_encode(transaction, encoding)?;
-        let signature_base58_str: String = match self
+        let identifier: String = match self
             .send(
                 RpcRequest::SendTransaction,
                 json!([serialized_encoded, config]),
             )
             .await
         {
-            Ok(signature_base58_str) => signature_base58_str,
+            Ok(identifier) => identifier,
             Err(err) => {
                 if let ClientErrorKind::RpcError(RpcError::RpcResponseError {
                     code,
@@ -1029,9 +1029,8 @@ impl RpcClient {
             }
         };
 
-        let signature = signature_base58_str
-            .parse::<Signature>()
-            .map_err(|err| Into::<ClientError>::into(RpcError::ParseError(err.to_string())))?;
+        let signature = solana_transaction::txid::parse_index_key(&identifier)
+            .ok_or_else(|| RpcError::ParseError("invalid transaction identifier".to_string()))?;
         // A mismatching RPC response signature indicates an issue with the RPC node, and
         // should not be passed along to confirmation methods. The transaction may or may
         // not have been submitted to the cluster, so callers should verify the success of

@@ -377,7 +377,7 @@ impl RpcSender for MockSender {
                     let tx_str = params.as_array().unwrap()[0].as_str().unwrap().to_string();
                     let data = BASE64_STANDARD.decode(tx_str).unwrap();
                     let tx: VersionedTransaction = wincode::deserialize(&data).unwrap();
-                    tx.index_key().unwrap().to_string()
+                    solana_transaction::txid::display_index_key(&tx.index_key().unwrap())
                 };
                 Value::String(signature)
             }

@@ -5491,6 +5491,15 @@ mod tests {
         };
         assert_eq!(rpc_client.send_transaction(&tx).unwrap(), expected);
 
+        // Older nodes return the padded V2 index key as base58.
+        if matches!(tx.message, VersionedMessage::V2(_)) {
+            let rpc_client = RpcClient::new_mock_with_mocks(
+                "succeeds",
+                [(RpcRequest::SendTransaction, json!(padded_id.to_string()))].into(),
+            );
+            assert_eq!(rpc_client.send_transaction(&tx).unwrap(), padded_id);
+        }
+
         let rpc_client = RpcClient::new_mock("fails".to_string());
 
         let signature = rpc_client.send_transaction(&tx);

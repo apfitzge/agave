@@ -1930,7 +1930,7 @@ impl JsonRpcRequestProcessor {
                             Ok(_) => {}
                             Err(StorageError::SignatureNotFound(not_found_signature)) => {
                                 return Err(RpcCustomError::FilterTransactionNotFound {
-                                    signature: not_found_signature.to_string(),
+                                    signature: txid::display_index_key(&not_found_signature),
                                 }
                                 .into());
                             }
@@ -1998,7 +1998,7 @@ impl JsonRpcRequestProcessor {
                         // bigtable_before is checked above
                         // SignatureNotFound means the blockstore before was not found, or the until signature was never found.
                         return Err(RpcCustomError::FilterTransactionNotFound {
-                            signature: not_found_signature.to_string(),
+                            signature: txid::display_index_key(&not_found_signature),
                         }
                         .into());
                     }
@@ -2012,13 +2012,13 @@ impl JsonRpcRequestProcessor {
                 // Return an error to the user if either before/until were provided but not found.
                 if !found_before && let Some(signature) = before {
                     return Err(RpcCustomError::FilterTransactionNotFound {
-                        signature: signature.to_string(),
+                        signature: txid::display_index_key(&signature),
                     }
                     .into());
                 }
                 if !found_until && let Some(signature) = until {
                     return Err(RpcCustomError::FilterTransactionNotFound {
-                        signature: signature.to_string(),
+                        signature: txid::display_index_key(&signature),
                     }
                     .into());
                 }
@@ -2332,7 +2332,7 @@ fn _send_transaction(
         .send(transaction_info)
         .unwrap_or_else(|err| warn!("Failed to enqueue transaction: {err}"));
 
-    Ok(signature.to_string())
+    Ok(txid::display_index_key(&signature))
 }
 
 // Minimal RPC interface that known validators are expected to provide
@@ -7211,7 +7211,7 @@ pub mod tests {
         )));
         let key = txid::index_key(&tx.message.hash());
         let id = txid::to_hex(&tx.message.hash());
-        assert_eq!(signature, key.to_string());
+        assert_eq!(signature, id);
         let queued = receiver.try_recv().unwrap();
         assert_eq!(queued.signature, key);
         assert_eq!(queued.message_hash, tx.message.hash());
@@ -7221,7 +7221,7 @@ pub mod tests {
             let response: RpcResponse<Vec<Option<TransactionStatus>>> =
                 parse_success_result(rpc.handle_request_sync(create_test_request(
                     "getSignatureStatuses",
-                    Some(json!([[signature, id], {"commitment": "confirmed"}])),
+                    Some(json!([[signature, key.to_string()], {"commitment": "confirmed"}])),
                 )));
             response.value
         };

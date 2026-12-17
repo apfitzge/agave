@@ -575,7 +575,7 @@ impl From<ConfirmedTransactionStatusWithSignature> for RpcConfirmedTransactionSt
             index,
         } = value;
         Self {
-            signature: signature.to_string(),
+            signature: solana_transaction::txid::display_index_key(&signature),
             slot,
             err: err.map(Into::into),
             memo,

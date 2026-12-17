@@ -1963,7 +1963,7 @@ pub async fn process_transaction_history(
     } else {
         let mut cli_transactions = vec![];
         for result in results {
-            if let Ok(signature) = result.signature.parse::<Signature>() {
+            if let Some(signature) = solana_transaction::txid::parse_index_key(&result.signature) {
                 let mut transaction = None;
                 let mut get_transaction_error = None;
                 match rpc_client
