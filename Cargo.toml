@@ -431,7 +431,7 @@ solana-measure = { path = "measure", version = "=5.0.0-alpha.2", features = ["ag
 solana-merkle-tree = { path = "merkle-tree", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-message = "6.0.0"
 solana-metrics = { path = "metrics", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
-solana-ml-dsa-keypair = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-ml-dsa-keypair = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
 solana-native-token = "3.0.0"
 solana-net-utils = { path = "net-utils", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-nohash-hasher = "0.2.1"
@@ -517,7 +517,7 @@ solana-transaction-error = "4.1.0"
 solana-transaction-status = { path = "transaction-status", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-transaction-status-client-types = { path = "transaction-status-client-types", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-turbine = { path = "turbine", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
-solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
 solana-unified-scheduler-logic = { path = "unified-scheduler-logic", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-unified-scheduler-pool = { path = "unified-scheduler-pool", version = "=5.0.0-alpha.2", features = ["agave-unstable-api"] }
 solana-validator-exit = "3.0.0"
@@ -617,10 +617,10 @@ codegen-units = 1
 
 [patch.crates-io]
 agave-transaction-view = { git = "https://github.com/blueshift-gg/agave-sdk", rev = "c166a83aac9916df582248527c81256b0e2aec05" }
-solana-message = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
-solana-svm-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
-solana-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
-solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "8259feca70875eac170ece593df7e24d16926744" }
+solana-message = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
+solana-svm-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
+solana-transaction = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
+solana-typed-signature = { git = "https://github.com/blueshift-gg/solana-sdk", rev = "68650ae75301f169e060698457594c9339b1bb4f" }
 blstrs = { git = "https://github.com/anza-xyz/blstrs", rev = "a1faffa3420bdaf4102425c43f00cdd815d4f145" }
 # for details, see https://github.com/anza-xyz/crossbeam/commit/5ee1c6ec671d94db14ed9238eb99e59a84555aad
 crossbeam-epoch = { git = "https://github.com/anza-xyz/crossbeam", rev = "5ee1c6ec671d94db14ed9238eb99e59a84555aad" }

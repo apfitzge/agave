@@ -7232,7 +7232,7 @@ dependencies = [
 [[package]]
 name = "solana-message"
 version = "6.0.0"
-source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=68650ae75301f169e060698457594c9339b1bb4f#68650ae75301f169e060698457594c9339b1bb4f"
 dependencies = [
  "blake3",
  "serde",
@@ -9274,7 +9274,7 @@ dependencies = [
 [[package]]
 name = "solana-svm-transaction"
 version = "8.0.0"
-source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=68650ae75301f169e060698457594c9339b1bb4f#68650ae75301f169e060698457594c9339b1bb4f"
 dependencies = [
  "solana-hash",
  "solana-message",
@@ -9538,7 +9538,7 @@ dependencies = [
 [[package]]
 name = "solana-transaction"
 version = "6.0.0"
-source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=68650ae75301f169e060698457594c9339b1bb4f#68650ae75301f169e060698457594c9339b1bb4f"
 dependencies = [
  "serde",
  "serde_derive",
@@ -9701,7 +9701,7 @@ dependencies = [
 [[package]]
 name = "solana-typed-signature"
 version = "0.1.0"
-source = "git+https://github.com/blueshift-gg/solana-sdk?rev=8259feca70875eac170ece593df7e24d16926744#8259feca70875eac170ece593df7e24d16926744"
+source = "git+https://github.com/blueshift-gg/solana-sdk?rev=68650ae75301f169e060698457594c9339b1bb4f#68650ae75301f169e060698457594c9339b1bb4f"
 dependencies = [
  "bs58",
  "bytemuck",
