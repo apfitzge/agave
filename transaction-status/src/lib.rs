@@ -40,7 +40,7 @@ use {
     solana_pubkey::Pubkey,
     solana_signature::Signature,
     solana_transaction::{
-        Transaction,
+        Transaction, txid,
         versioned::{TransactionVersion, VersionedTransaction},
     },
     solana_transaction_error::TransactionError,
@@ -461,6 +461,7 @@ impl TransactionWithStatusMeta {
         match self {
             Self::MissingMetadata(ref transaction) => Ok(EncodedTransactionWithStatusMeta {
                 version: None,
+                transaction_id: transaction.signatures.first().map(ToString::to_string),
                 transaction: transaction.encode(encoding),
                 meta: None,
             }),
@@ -485,6 +486,7 @@ impl TransactionWithStatusMeta {
         match self {
             Self::MissingMetadata(ref transaction) => Ok(EncodedTransactionWithStatusMeta {
                 version: None,
+                transaction_id: None,
                 transaction: transaction.build_json_accounts(),
                 meta: None,
             }),
@@ -529,6 +531,10 @@ impl VersionedTransactionWithStatusMeta {
         let version = self.validate_version(max_supported_transaction_version)?;
 
         Ok(EncodedTransactionWithStatusMeta {
+            transaction_id: self
+                .transaction
+                .index_key()
+                .map(|key| txid::display_index_key(&key)),
             transaction: self.transaction.encode_with_meta(encoding, &self.meta),
             meta: Some(match encoding {
                 UiTransactionEncoding::JsonParsed => parse_ui_transaction_status_meta(
@@ -579,6 +585,7 @@ impl VersionedTransactionWithStatusMeta {
         };
 
         Ok(EncodedTransactionWithStatusMeta {
+            transaction_id: None,
             transaction: EncodedTransaction::Accounts(UiAccountsList {
                 signatures: self
                     .transaction
@@ -965,6 +972,28 @@ mod test {
     }
 
     #[test]
+    fn test_transaction_id_without_metadata() {
+        let signature = Signature::from([2u8; 64]);
+        let tx = TransactionWithStatusMeta::MissingMetadata(Transaction {
+            signatures: vec![signature],
+            ..Transaction::default()
+        });
+        let full = tx
+            .clone()
+            .encode(UiTransactionEncoding::Json, None, false)
+            .unwrap();
+        assert_eq!(full.transaction_id, Some(signature.to_string()));
+
+        let accounts = tx.build_json_accounts(None, false).unwrap();
+        assert!(
+            serde_json::to_value(accounts)
+                .unwrap()
+                .get("transactionId")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn test_confirmed_transaction_with_status_meta_encode() {
         use solana_transaction::versioned::VersionedTransaction;
 
@@ -1019,6 +1048,10 @@ mod test {
             .encode(UiTransactionEncoding::Base64, Some(0))
             .unwrap();
 
+        assert_eq!(
+            serde_json::to_value(&encoded).unwrap()["transactionId"],
+            Signature::from([1u8; 64]).to_string()
+        );
         assert_eq!(encoded.slot, 42);
         assert_eq!(encoded.block_time, Some(1234567890));
         assert_eq!(encoded.transaction_index, Some(7));

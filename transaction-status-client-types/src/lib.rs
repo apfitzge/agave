@@ -198,6 +198,9 @@ impl EncodedTransaction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodedTransactionWithStatusMeta {
+    /// RPC lookup key for full responses: the first signature before v2, or the hex message hash for v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_id: Option<String>,
     pub transaction: EncodedTransaction,
     pub meta: Option<UiTransactionStatusMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

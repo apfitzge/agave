@@ -52,6 +52,9 @@ use {
     },
 };
 
+const MOCK_TRANSACTION_SIGNATURE: &str =
+    "3AsdoALgZFuq2oUVWrDYhg2pNeaLJKPLf8hU2mQ6U8qJxeJ6hsrPVpMn9ma39DtfYCrDQSvngWRP8NnTpEhezJpE";
+
 pub const PUBKEY: &str = "7RoSF9fUmdphVCpabEoefH81WwrW7orsWonXWqTXkKV8";
 
 pub type Mocks = HashMap<RpcRequest, Value>;
@@ -233,10 +236,11 @@ impl RpcSender for MockSender {
             "getTransaction" => serde_json::to_value(EncodedConfirmedTransactionWithStatusMeta {
                 slot: 2,
                 transaction: EncodedTransactionWithStatusMeta {
+                    transaction_id: Some(MOCK_TRANSACTION_SIGNATURE.to_string()),
                     version: Some(TransactionVersion::LEGACY),
                     transaction: EncodedTransaction::Json(
                         UiTransaction {
-                            signatures: vec!["3AsdoALgZFuq2oUVWrDYhg2pNeaLJKPLf8hU2mQ6U8qJxeJ6hsrPVpMn9ma39DtfYCrDQSvngWRP8NnTpEhezJpE".to_string()],
+                            signatures: vec![MOCK_TRANSACTION_SIGNATURE.to_string()],
                             message: UiMessage::Raw(
                                 UiRawMessage {
                                     header: MessageHeader {
@@ -440,6 +444,7 @@ impl RpcSender for MockSender {
                 blockhash: "3Eq21vXNB5s86c62bVuUfTeaMif1N2kUqRPBmGRJhyTA".to_string(),
                 parent_slot: 429,
                 transactions: vec![EncodedTransactionWithStatusMeta {
+                    transaction_id: Some("itXkPgEmxBr61L3CCizf7RrT7D4iR3ESEcErERcUdkks9fJWu3jmTU6PtnzQVRS8GaVK56442Ax49GubPofBqck".to_string()),
                     transaction: EncodedTransaction::Binary(
                         "ju9xZWuDBX4pRxX2oZkTjxU5jB4SSTgEGhX8bQ8PURNzyzqKMPPpNvWihx8zUe\
                                  FfrbVNoAaEsNKZvGzAnTDy5bhNT9kt6KFCTBixpvrLCzg4M5UdFUQYrn1gdgjX\

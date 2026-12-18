@@ -7279,6 +7279,7 @@ pub mod tests {
         let payer_address = payer.address().to_string();
         for encoding in ["json", "jsonParsed"] {
             let result: Value = parse_success_result(get_transaction(encoding, 2));
+            assert_eq!(result["transactionId"], id);
             assert_eq!(result["version"], 2);
             assert_eq!(result["transaction"]["signatures"], signatures);
             let message = &result["transaction"]["message"];
@@ -7301,6 +7302,10 @@ pub mod tests {
         let stored: EncodedConfirmedTransactionWithStatusMeta =
             parse_success_result(get_transaction("base64", 2));
         assert_eq!(stored.slot, bank.slot());
+        assert_eq!(
+            stored.transaction.transaction_id.as_deref(),
+            Some(id.as_str())
+        );
         assert_eq!(stored.transaction_index, Some(0));
         assert_eq!(
             stored.transaction.version,
@@ -8227,6 +8232,7 @@ pub mod tests {
         assert_eq!(confirmed_block.rewards, vec![]);
 
         for EncodedTransactionWithStatusMeta {
+            transaction_id,
             transaction,
             meta,
             version,
@@ -8238,6 +8244,7 @@ pub mod tests {
                  version"
             );
             if let EncodedTransaction::Json(transaction) = transaction {
+                assert_eq!(transaction_id.as_ref(), transaction.signatures.first());
                 if transaction.signatures[0] == confirmed_block_signatures[0].to_string() {
                     let meta = meta.unwrap();
                     assert_eq!(meta.status, Ok(()));
@@ -8272,6 +8279,7 @@ pub mod tests {
         assert_eq!(confirmed_block.rewards, vec![]);
 
         for EncodedTransactionWithStatusMeta {
+            transaction_id,
             transaction,
             meta,
             version,
@@ -8285,6 +8293,10 @@ pub mod tests {
             if let EncodedTransaction::LegacyBinary(transaction) = transaction {
                 let decoded_transaction: Transaction =
                     wincode::deserialize(&bs58::decode(&transaction).into_vec().unwrap()).unwrap();
+                assert_eq!(
+                    transaction_id,
+                    Some(decoded_transaction.signatures[0].to_string())
+                );
                 if decoded_transaction.signatures[0] == confirmed_block_signatures[0] {
                     let meta = meta.unwrap();
                     assert_eq!(meta.status, Ok(()));
