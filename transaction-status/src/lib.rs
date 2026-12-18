@@ -335,7 +335,7 @@ impl ConfirmedBlock {
         encoding: UiTransactionEncoding,
         options: BlockEncodingOptions,
     ) -> Result<UiConfirmedBlock, EncodeError> {
-        let (transactions, signatures) = match options.transaction_details {
+        let (transactions, signatures, transaction_ids) = match options.transaction_details {
             TransactionDetails::Full => (
                 Some(
                     self.transactions
@@ -350,6 +350,7 @@ impl ConfirmedBlock {
                         .collect::<Result<Vec<_>, _>>()?,
                 ),
                 None,
+                None,
             ),
             TransactionDetails::Signatures => (
                 None,
@@ -359,8 +360,19 @@ impl ConfirmedBlock {
                         .map(|tx_with_meta| tx_with_meta.transaction_signature().to_string())
                         .collect(),
                 ),
+                None,
             ),
-            TransactionDetails::None => (None, None),
+            TransactionDetails::Ids => (
+                None,
+                None,
+                Some(
+                    self.transactions
+                        .into_iter()
+                        .map(|tx| txid::display_index_key(&tx.transaction_signature()))
+                        .collect(),
+                ),
+            ),
+            TransactionDetails::None => (None, None, None),
             TransactionDetails::Accounts => (
                 Some(
                     self.transactions
@@ -374,6 +386,7 @@ impl ConfirmedBlock {
                         .collect::<Result<Vec<_>, _>>()?,
                 ),
                 None,
+                None,
             ),
         };
         Ok(UiConfirmedBlock {
@@ -382,6 +395,7 @@ impl ConfirmedBlock {
             parent_slot: self.parent_slot,
             transactions,
             signatures,
+            transaction_ids,
             rewards: if options.show_rewards {
                 Some(self.rewards)
             } else {

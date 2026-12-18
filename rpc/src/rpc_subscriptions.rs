@@ -2213,9 +2213,10 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
+    #[test_case::test_case(TransactionDetails::Signatures; "signatures")]
+    #[test_case::test_case(TransactionDetails::Ids; "ids")]
     #[serial]
-    fn test_check_confirmed_block_subscribe() {
+    fn test_check_confirmed_block_subscribe(details: TransactionDetails) {
         let exit = Arc::new(AtomicBool::new(false));
         let GenesisConfigInfo {
             genesis_config,
@@ -2257,7 +2258,7 @@ pub(crate) mod tests {
         let config = RpcBlockSubscribeConfig {
             commitment: Some(CommitmentConfig::confirmed()),
             encoding: Some(UiTransactionEncoding::Json),
-            transaction_details: Some(TransactionDetails::Signatures),
+            transaction_details: Some(details),
             show_rewards: None,
             max_supported_transaction_version: None,
         };

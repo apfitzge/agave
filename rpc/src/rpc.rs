@@ -7312,6 +7312,19 @@ pub mod tests {
             Some(TransactionVersion::Number(2))
         );
         assert_eq!(stored.transaction.transaction.decode(), Some(tx));
+
+        // getBlock also needs the parent blockhash and completed transaction history.
+        fill_blockstore_slot_with_ticks(&rpc.blockstore, 1, 0, 0, Hash::default());
+        rpc.max_complete_and_rooted_transaction_status_slot
+            .store(bank.slot(), Ordering::SeqCst);
+        let block: Value = parse_success_result(rpc.handle_request_sync(create_test_request(
+            "getBlock",
+            Some(json!([bank.slot(), {"commitment": "confirmed", "transactionDetails": "ids"}])),
+        )));
+        assert_eq!(block["transactionIds"], json!([id]));
+        assert!(block.get("signatures").is_none());
+        assert!(block.get("transactions").is_none());
+
         let history = address_history();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].signature, signature);
@@ -8359,9 +8372,24 @@ pub mod tests {
         let confirmed_block = result.unwrap();
         assert!(confirmed_block.transactions.is_none());
         assert!(confirmed_block.rewards.is_none());
+        assert!(confirmed_block.transaction_ids.is_none());
         for (i, signature) in confirmed_block.signatures.unwrap()[..2].iter().enumerate() {
             assert_eq!(*signature, confirmed_block_signatures[i].to_string());
         }
+
+        let request = create_test_request(
+            "getBlock",
+            Some(json!([0u64, {"transactionDetails": "ids", "rewards": false}])),
+        );
+        let block: UiConfirmedBlock = parse_success_result(rpc.handle_request_sync(request));
+        let ids: Vec<_> = confirmed_block_signatures
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(block.transaction_ids, Some(ids));
+        assert!(block.transactions.is_none());
+        assert!(block.signatures.is_none());
+        assert!(block.rewards.is_none());
 
         let request = create_test_request(
             "getBlock",

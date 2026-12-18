@@ -75,6 +75,8 @@ pub enum TransactionDetails {
     Signatures,
     None,
     Accounts,
+    /// Return only the transaction lookup IDs in block order.
+    Ids,
 }
 
 #[derive(Error, Debug, PartialEq, Eq, Clone)]
@@ -111,6 +113,9 @@ pub struct UiConfirmedBlock {
     pub transactions: Option<Vec<EncodedTransactionWithStatusMeta>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signatures: Option<Vec<String>>,
+    /// The same lookup keys as `transactionId` in full responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewards: Option<Rewards>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
