@@ -9635,6 +9635,7 @@ version = "5.0.0-alpha.2"
 dependencies = [
  "base64 0.23.1",
  "bs58",
+ "hex",
  "serde",
  "serde_json",
  "solana-account-decoder-client-types",
@@ -9647,6 +9648,7 @@ dependencies = [
  "solana-transaction",
  "solana-transaction-context",
  "solana-transaction-error",
+ "solana-typed-signature",
  "thiserror 2.0.21",
  "wincode",
 ]

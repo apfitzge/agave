@@ -12,8 +12,8 @@ pub use {
         TransactionStatus, TransactionStatusMeta, TransactionTokenBalance, UiAccountsList,
         UiAddressTableLookup, UiCompiledInstruction, UiConfirmedBlock, UiInnerInstructions,
         UiInstruction, UiLoadedAddresses, UiMessage, UiParsedInstruction, UiParsedMessage,
-        UiPartiallyDecodedInstruction, UiRawMessage, UiReturnDataEncoding, UiTransaction,
-        UiTransactionEncoding, UiTransactionReturnData, UiTransactionStatusMeta,
+        UiPartiallyDecodedInstruction, UiRawMessage, UiReturnDataEncoding, UiSignature,
+        UiTransaction, UiTransactionEncoding, UiTransactionReturnData, UiTransactionStatusMeta,
         UiTransactionTokenBalance, option_serializer,
     },
 };
@@ -601,12 +601,7 @@ impl VersionedTransactionWithStatusMeta {
         Ok(EncodedTransactionWithStatusMeta {
             transaction_id: None,
             transaction: EncodedTransaction::Accounts(UiAccountsList {
-                signatures: self
-                    .transaction
-                    .signatures
-                    .iter()
-                    .map(|sig| sig.to_string())
-                    .collect(),
+                signatures: UiSignature::encode_signatures(&self.transaction),
                 account_keys,
             }),
             meta: Some(build_simple_ui_transaction_status_meta(
@@ -676,11 +671,11 @@ impl EncodableWithMeta for VersionedTransaction {
                 TransactionBinaryEncoding::Base64,
             ),
             UiTransactionEncoding::Json => EncodedTransaction::Json(UiTransaction {
-                signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
+                signatures: UiSignature::encode_signatures(self),
                 message: UiMessage::Raw(UiRawMessage::from(&self.message)),
             }),
             UiTransactionEncoding::JsonParsed => EncodedTransaction::Json(UiTransaction {
-                signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
+                signatures: UiSignature::encode_signatures(self),
                 message: match &self.message {
                     VersionedMessage::Legacy(message) => {
                         message.encode(UiTransactionEncoding::JsonParsed)
@@ -714,7 +709,7 @@ impl Encodable for VersionedTransaction {
             ),
             UiTransactionEncoding::Json | UiTransactionEncoding::JsonParsed => {
                 EncodedTransaction::Json(UiTransaction {
-                    signatures: self.signatures.iter().map(|sig| sig.to_string()).collect(),
+                    signatures: UiSignature::encode_signatures(self),
                     message: match &self.message {
                         VersionedMessage::Legacy(message) => {
                             message.encode(UiTransactionEncoding::JsonParsed)
@@ -749,7 +744,11 @@ impl Encodable for Transaction {
             ),
             UiTransactionEncoding::Json | UiTransactionEncoding::JsonParsed => {
                 EncodedTransaction::Json(UiTransaction {
-                    signatures: self.signatures.iter().map(ToString::to_string).collect(),
+                    signatures: self
+                        .signatures
+                        .iter()
+                        .map(|sig| UiSignature::Legacy(sig.to_string()))
+                        .collect(),
                     message: self.message.encode(encoding),
                 })
             }
@@ -761,7 +760,11 @@ impl JsonAccounts for Transaction {
     type Encoded = EncodedTransaction;
     fn build_json_accounts(&self) -> Self::Encoded {
         EncodedTransaction::Accounts(UiAccountsList {
-            signatures: self.signatures.iter().map(ToString::to_string).collect(),
+            signatures: self
+                .signatures
+                .iter()
+                .map(|sig| UiSignature::Legacy(sig.to_string()))
+                .collect(),
             account_keys: parse_legacy_message_accounts(&self.message),
         })
     }
@@ -1069,6 +1072,33 @@ mod test {
         assert_eq!(encoded.slot, 42);
         assert_eq!(encoded.block_time, Some(1234567890));
         assert_eq!(encoded.transaction_index, Some(7));
+    }
+
+    #[test]
+    fn test_json_ed25519_signature_encoding() {
+        let signature = Signature::from([0xab; 64]);
+        for (message, expected) in [
+            (
+                VersionedMessage::V1(solana_message::v1::Message::default()),
+                UiSignature::Legacy(signature.to_string()),
+            ),
+            (
+                VersionedMessage::V2(solana_message::v1::Message::default()),
+                UiSignature::Ed25519 {
+                    signature: "ab".repeat(64),
+                },
+            ),
+        ] {
+            let transaction = VersionedTransaction {
+                signatures: vec![signature].into(),
+                message,
+            };
+            let EncodedTransaction::Json(encoded) = transaction.encode(UiTransactionEncoding::Json)
+            else {
+                panic!("expected JSON output");
+            };
+            assert_eq!(encoded.signatures, [expected]);
+        }
     }
 
     #[test]

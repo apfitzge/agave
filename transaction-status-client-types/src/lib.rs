@@ -27,6 +27,7 @@ use {
     },
     solana_transaction_context::transaction::TransactionReturnData,
     solana_transaction_error::{TransactionError, TransactionResult},
+    solana_typed_signature::SignatureScheme,
     thiserror::Error,
 };
 pub mod base58;
@@ -124,11 +125,58 @@ pub struct UiConfirmedBlock {
     pub block_height: Option<u64>,
 }
 
+/// Pre-v2 signatures are base58 strings. V2 signature and public key bytes are lowercase hex.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "scheme",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UiSignature {
+    Ed25519 {
+        signature: String,
+    },
+    MlDsa44 {
+        signature: String,
+        public_key: String,
+        bump: u8,
+    },
+    #[serde(untagged)]
+    Legacy(String),
+}
+
+impl UiSignature {
+    pub fn encode_signatures(transaction: &VersionedTransaction) -> Vec<Self> {
+        if !matches!(transaction.message, solana_message::VersionedMessage::V2(_)) {
+            return transaction
+                .signatures
+                .iter()
+                .map(|sig| Self::Legacy(sig.to_string()))
+                .collect();
+        }
+        transaction
+            .signatures
+            .iter()
+            .map(|sig| {
+                let signature = hex::encode(sig.signature());
+                match sig.scheme() {
+                    SignatureScheme::Ed25519 => Self::Ed25519 { signature },
+                    SignatureScheme::MlDsa44 => Self::MlDsa44 {
+                        signature,
+                        public_key: hex::encode(sig.public_key()),
+                        bump: sig.bump(),
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
 /// A duplicate representation of a Transaction for pretty JSON serialization
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiTransaction {
-    pub signatures: Vec<String>,
+    pub signatures: Vec<UiSignature>,
     pub message: UiMessage,
 }
 
@@ -564,7 +612,7 @@ impl From<TransactionTokenBalance> for UiTransactionTokenBalance {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiAccountsList {
-    pub signatures: Vec<String>,
+    pub signatures: Vec<UiSignature>,
     pub account_keys: Vec<ParsedAccount>,
 }
 

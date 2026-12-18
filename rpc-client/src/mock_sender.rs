@@ -40,7 +40,8 @@ use {
         EncodedConfirmedBlock, EncodedConfirmedTransactionWithStatusMeta, EncodedTransaction,
         EncodedTransactionWithStatusMeta, Rewards, TransactionBinaryEncoding,
         TransactionConfirmationStatus, TransactionStatus, UiCompiledInstruction, UiMessage,
-        UiRawMessage, UiTransaction, UiTransactionStatusMeta, option_serializer::OptionSerializer,
+        UiRawMessage, UiSignature, UiTransaction, UiTransactionStatusMeta,
+        option_serializer::OptionSerializer,
     },
     solana_version::Version,
     solana_vote_interface::state::MAX_LOCKOUT_HISTORY,
@@ -240,7 +241,7 @@ impl RpcSender for MockSender {
                     version: Some(TransactionVersion::LEGACY),
                     transaction: EncodedTransaction::Json(
                         UiTransaction {
-                            signatures: vec![MOCK_TRANSACTION_SIGNATURE.to_string()],
+                            signatures: vec![UiSignature::Legacy(MOCK_TRANSACTION_SIGNATURE.to_string())],
                             message: UiMessage::Raw(
                                 UiRawMessage {
                                     header: MessageHeader {

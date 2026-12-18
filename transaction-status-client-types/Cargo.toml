@@ -21,6 +21,7 @@ agave-unstable-api = []
 [dependencies]
 base64 = { workspace = true }
 bs58 = { workspace = true }
+hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 solana-account-decoder-client-types = { workspace = true }
@@ -33,6 +34,7 @@ solana-signature = { workspace = true, default-features = false }
 solana-transaction = { workspace = true, features = ["serde", "wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true, features = ["serde"] }
+solana-typed-signature = { workspace = true }
 thiserror = { workspace = true }
 wincode = { workspace = true }
 

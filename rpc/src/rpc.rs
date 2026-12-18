@@ -4136,7 +4136,7 @@ pub mod tests {
         solana_transaction_error::TransactionError,
         solana_transaction_status::{
             EncodedConfirmedBlock, EncodedTransaction, EncodedTransactionWithStatusMeta,
-            RewardsAndNumPartitions, TransactionDetails, TransactionStatusMeta,
+            RewardsAndNumPartitions, TransactionDetails, TransactionStatusMeta, UiSignature,
         },
         solana_vote_interface::state::VoteStateV4,
         solana_vote_program::vote_state::{
@@ -7272,10 +7272,22 @@ pub mod tests {
             );
         }
 
+        let ml_dsa = tx.signatures.get(0).unwrap();
+        let ed25519 = tx.signatures.get(1).unwrap();
         let signatures = json!([
-            bs58::encode(tx.signatures.prefixed_entries().next().unwrap()).into_string(),
-            bs58::encode(tx.signatures.iter().nth(1).unwrap().signature()).into_string(),
+            {
+                "scheme": "mlDsa44",
+                "signature": hex::encode(ml_dsa.signature()),
+                "publicKey": hex::encode(ml_dsa.public_key()),
+                "bump": ml_dsa.bump(),
+            },
+            {
+                "scheme": "ed25519",
+                "signature": hex::encode(ed25519.signature()),
+            },
         ]);
+        let decoded: Vec<UiSignature> = serde_json::from_value(signatures.clone()).unwrap();
+        assert_eq!(decoded, UiSignature::encode_signatures(&tx));
         let payer_address = payer.address().to_string();
         for encoding in ["json", "jsonParsed"] {
             let result: Value = parse_success_result(get_transaction(encoding, 2));
@@ -7324,6 +7336,19 @@ pub mod tests {
         assert_eq!(block["transactionIds"], json!([id]));
         assert!(block.get("signatures").is_none());
         assert!(block.get("transactions").is_none());
+
+        let accounts: Value = parse_success_result(rpc.handle_request_sync(create_test_request(
+            "getBlock",
+            Some(json!([bank.slot(), {
+                "commitment": "confirmed",
+                "transactionDetails": "accounts",
+                "maxSupportedTransactionVersion": 2,
+            }])),
+        )));
+        assert_eq!(
+            accounts["transactions"][0]["transaction"]["signatures"],
+            signatures
+        );
 
         let history = address_history();
         assert_eq!(history.len(), 1);
@@ -8257,12 +8282,15 @@ pub mod tests {
                  version"
             );
             if let EncodedTransaction::Json(transaction) = transaction {
-                assert_eq!(transaction_id.as_ref(), transaction.signatures.first());
-                if transaction.signatures[0] == confirmed_block_signatures[0].to_string() {
+                let UiSignature::Legacy(signature) = &transaction.signatures[0] else {
+                    panic!("expected a base58 signature");
+                };
+                assert_eq!(transaction_id.as_ref(), Some(signature));
+                if *signature == confirmed_block_signatures[0].to_string() {
                     let meta = meta.unwrap();
                     assert_eq!(meta.status, Ok(()));
                     assert_eq!(meta.err, None);
-                } else if transaction.signatures[0] == confirmed_block_signatures[1].to_string() {
+                } else if *signature == confirmed_block_signatures[1].to_string() {
                     let meta = meta.unwrap();
                     assert_eq!(
                         meta.err,

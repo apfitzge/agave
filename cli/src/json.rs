@@ -1,17 +1,13 @@
 use {
     solana_transaction::versioned::VersionedTransaction,
     solana_transaction_status_client_types::{
-        EncodedTransaction, UiMessage, UiRawMessage, UiTransaction,
+        EncodedTransaction, UiMessage, UiRawMessage, UiSignature, UiTransaction,
     },
 };
 
 pub(crate) fn json_encode_transaction(transaction: &VersionedTransaction) -> EncodedTransaction {
     EncodedTransaction::Json(UiTransaction {
-        signatures: transaction
-            .signatures
-            .iter()
-            .map(|sig| sig.to_string())
-            .collect(),
+        signatures: UiSignature::encode_signatures(transaction),
         message: UiMessage::Raw(UiRawMessage::from(&transaction.message)),
     })
 }
