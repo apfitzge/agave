@@ -32,11 +32,12 @@ use {
     solana_pubkey::Pubkey,
     solana_runtime::bank::Bank,
     solana_signer_store::{Decoded, decode},
-    solana_transaction::{txid, versioned::VersionedTransaction},
+    solana_transaction::versioned::VersionedTransaction,
     solana_transaction_status::{
         BlockEncodingOptions, ConfirmedBlock, Encodable, EncodedConfirmedBlock,
         EncodedTransactionWithStatusMeta, EntrySummary, Rewards, TransactionDetails,
         UiTransactionEncoding, VersionedConfirmedBlock, VersionedTransactionWithStatusMeta,
+        encode_transaction_id,
     },
     std::{
         cell::RefCell,
@@ -763,7 +764,7 @@ fn encode_versioned_transactions(block: BlockWithoutMetadata) -> EncodedConfirme
         .map(|transaction| EncodedTransactionWithStatusMeta {
             transaction_id: transaction
                 .index_key()
-                .map(|key| txid::display_index_key(&key)),
+                .map(|key| encode_transaction_id(&key)),
             transaction: transaction.encode(UiTransactionEncoding::Base64),
             meta: None,
             version: None,

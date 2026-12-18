@@ -7715,6 +7715,7 @@ dependencies = [
  "bs58",
  "crossbeam-channel",
  "dashmap",
+ "hex",
  "itertools 0.15.0",
  "jsonrpc-core",
  "jsonrpc-core-client",

@@ -2203,7 +2203,13 @@ fn verify_hash(input: &str) -> Result<Hash> {
         .map_err(|e| Error::invalid_params(format!("Invalid param: {e:?}")))
 }
 
-fn parse_index_key(input: &str) -> Result<Signature> {
+pub(crate) fn parse_index_key(input: &str) -> Result<Signature> {
+    if input.len() == 2 * solana_signature::SIGNATURE_BYTES {
+        let mut bytes = [0; solana_signature::SIGNATURE_BYTES];
+        hex::decode_to_slice(input, &mut bytes)
+            .map_err(|_| Error::invalid_params("Invalid hex signature"))?;
+        return Ok(Signature::from(bytes));
+    }
     if let Some(id) = txid::from_hex(input) {
         return Ok(txid::index_key(&id));
     }
@@ -7596,6 +7602,11 @@ pub mod tests {
             parse_index_key(&tx.signatures[0].to_string()).unwrap(),
             tx.signatures[0]
         );
+        assert_eq!(
+            parse_index_key(&hex::encode(tx.signatures[0])).unwrap(),
+            tx.signatures[0]
+        );
+        assert!(parse_index_key(&"zz".repeat(64)).is_err());
         let hash = tx.message.hash();
         let (_, before, until, _) = verify_and_parse_signatures_for_address_params(
             tx.message.account_keys[0].to_string(),
@@ -8285,7 +8296,10 @@ pub mod tests {
                 let UiSignature::Legacy(signature) = &transaction.signatures[0] else {
                     panic!("expected a base58 signature");
                 };
-                assert_eq!(transaction_id.as_ref(), Some(signature));
+                assert_eq!(
+                    transaction_id,
+                    Some(hex::encode(signature.parse::<Signature>().unwrap()))
+                );
                 if *signature == confirmed_block_signatures[0].to_string() {
                     let meta = meta.unwrap();
                     assert_eq!(meta.status, Ok(()));
@@ -8336,7 +8350,7 @@ pub mod tests {
                     wincode::deserialize(&bs58::decode(&transaction).into_vec().unwrap()).unwrap();
                 assert_eq!(
                     transaction_id,
-                    Some(decoded_transaction.signatures[0].to_string())
+                    Some(hex::encode(decoded_transaction.signatures[0]))
                 );
                 if decoded_transaction.signatures[0] == confirmed_block_signatures[0] {
                     let meta = meta.unwrap();
@@ -8410,10 +8424,14 @@ pub mod tests {
             Some(json!([0u64, {"transactionDetails": "ids", "rewards": false}])),
         );
         let block: UiConfirmedBlock = parse_success_result(rpc.handle_request_sync(request));
-        let ids: Vec<_> = confirmed_block_signatures
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let ids: Vec<_> = confirmed_block_signatures.iter().map(hex::encode).collect();
+        let lookup = create_test_request("getTransaction", Some(json!([ids[0]])));
+        let result: Value = parse_success_result(rpc.handle_request_sync(lookup));
+        assert_eq!(result["transactionId"], ids[0]);
+        assert_eq!(
+            result["transaction"]["signatures"][0],
+            confirmed_block_signatures[0].to_string()
+        );
         assert_eq!(block.transaction_ids, Some(ids));
         assert!(block.transactions.is_none());
         assert!(block.signatures.is_none());

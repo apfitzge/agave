@@ -40,7 +40,7 @@ use {
         EncodedConfirmedBlock, EncodedConfirmedTransactionWithStatusMeta, EncodedTransaction,
         EncodedTransactionWithStatusMeta, Rewards, TransactionBinaryEncoding,
         TransactionConfirmationStatus, TransactionStatus, UiCompiledInstruction, UiMessage,
-        UiRawMessage, UiSignature, UiTransaction, UiTransactionStatusMeta,
+        UiRawMessage, UiSignature, UiTransaction, UiTransactionStatusMeta, encode_transaction_id,
         option_serializer::OptionSerializer,
     },
     solana_version::Version,
@@ -237,7 +237,7 @@ impl RpcSender for MockSender {
             "getTransaction" => serde_json::to_value(EncodedConfirmedTransactionWithStatusMeta {
                 slot: 2,
                 transaction: EncodedTransactionWithStatusMeta {
-                    transaction_id: Some(MOCK_TRANSACTION_SIGNATURE.to_string()),
+                    transaction_id: Some(encode_transaction_id(&MOCK_TRANSACTION_SIGNATURE.parse().unwrap())),
                     version: Some(TransactionVersion::LEGACY),
                     transaction: EncodedTransaction::Json(
                         UiTransaction {
@@ -445,7 +445,7 @@ impl RpcSender for MockSender {
                 blockhash: "3Eq21vXNB5s86c62bVuUfTeaMif1N2kUqRPBmGRJhyTA".to_string(),
                 parent_slot: 429,
                 transactions: vec![EncodedTransactionWithStatusMeta {
-                    transaction_id: Some("itXkPgEmxBr61L3CCizf7RrT7D4iR3ESEcErERcUdkks9fJWu3jmTU6PtnzQVRS8GaVK56442Ax49GubPofBqck".to_string()),
+                    transaction_id: Some(encode_transaction_id(&"itXkPgEmxBr61L3CCizf7RrT7D4iR3ESEcErERcUdkks9fJWu3jmTU6PtnzQVRS8GaVK56442Ax49GubPofBqck".parse().unwrap())),
                     transaction: EncodedTransaction::Binary(
                         "ju9xZWuDBX4pRxX2oZkTjxU5jB4SSTgEGhX8bQ8PURNzyzqKMPPpNvWihx8zUe\
                                  FfrbVNoAaEsNKZvGzAnTDy5bhNT9kt6KFCTBixpvrLCzg4M5UdFUQYrn1gdgjX\

@@ -4,7 +4,7 @@ use crate::{rpc_pubsub_service, rpc_subscriptions::RpcSubscriptions};
 use {
     crate::{
         rpc::{
-            check_is_at_least_confirmed, optimize_filters,
+            check_is_at_least_confirmed, optimize_filters, parse_index_key,
             validate_max_supported_transaction_version_for_encoding, verify_filters,
         },
         rpc_pubsub_service::PubSubConfig,
@@ -33,7 +33,6 @@ use {
             RpcSignatureResult, RpcVersionInfo, SlotInfo, SlotUpdate,
         },
     },
-    solana_transaction::txid,
     solana_transaction_status::UiTransactionEncoding,
     std::{str::FromStr, sync::Arc},
 };
@@ -506,7 +505,7 @@ impl RpcSolPubSubInternal for RpcSolPubSubImpl {
     ) -> Result<SubscriptionId> {
         let config = config.unwrap_or_default();
         let params = SignatureSubscriptionParams {
-            signature: txid::parse_index_key(&signature_str).ok_or_else(|| {
+            signature: parse_index_key(&signature_str).map_err(|_| {
                 Error::invalid_params("Invalid Request: Invalid signature provided")
             })?,
             commitment: config.commitment.unwrap_or_default(),
@@ -625,7 +624,7 @@ mod tests {
         solana_signer::Signer,
         solana_system_interface::{instruction as system_instruction, program as system_program},
         solana_system_transaction as system_transaction,
-        solana_transaction::Transaction,
+        solana_transaction::{Transaction, txid},
         solana_vote_interface::{
             instruction::{self as vote_instruction, CreateVoteAccountConfig},
             program as vote_program,
@@ -766,7 +765,7 @@ mod tests {
         let (rpc, mut receiver) = rpc_pubsub_service::test_connection(&rpc_subscriptions);
 
         rpc.signature_subscribe(
-            tx.signatures[0].to_string(),
+            hex::encode(tx.signatures[0]),
             Some(RpcSignatureSubscribeConfig {
                 commitment: Some(CommitmentConfig::finalized()),
                 enable_received_notification: Some(true),

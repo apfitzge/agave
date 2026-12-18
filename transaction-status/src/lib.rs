@@ -14,7 +14,7 @@ pub use {
         UiInstruction, UiLoadedAddresses, UiMessage, UiParsedInstruction, UiParsedMessage,
         UiPartiallyDecodedInstruction, UiRawMessage, UiReturnDataEncoding, UiSignature,
         UiTransaction, UiTransactionEncoding, UiTransactionReturnData, UiTransactionStatusMeta,
-        UiTransactionTokenBalance, option_serializer,
+        UiTransactionTokenBalance, encode_transaction_id, option_serializer,
     },
 };
 use {
@@ -40,7 +40,7 @@ use {
     solana_pubkey::Pubkey,
     solana_signature::Signature,
     solana_transaction::{
-        Transaction, txid,
+        Transaction,
         versioned::{TransactionVersion, VersionedTransaction},
     },
     solana_transaction_error::TransactionError,
@@ -368,7 +368,7 @@ impl ConfirmedBlock {
                 Some(
                     self.transactions
                         .into_iter()
-                        .map(|tx| txid::display_index_key(&tx.transaction_signature()))
+                        .map(|tx| encode_transaction_id(&tx.transaction_signature()))
                         .collect(),
                 ),
             ),
@@ -475,7 +475,7 @@ impl TransactionWithStatusMeta {
         match self {
             Self::MissingMetadata(ref transaction) => Ok(EncodedTransactionWithStatusMeta {
                 version: None,
-                transaction_id: transaction.signatures.first().map(ToString::to_string),
+                transaction_id: transaction.signatures.first().map(encode_transaction_id),
                 transaction: transaction.encode(encoding),
                 meta: None,
             }),
@@ -548,7 +548,7 @@ impl VersionedTransactionWithStatusMeta {
             transaction_id: self
                 .transaction
                 .index_key()
-                .map(|key| txid::display_index_key(&key)),
+                .map(|key| encode_transaction_id(&key)),
             transaction: self.transaction.encode_with_meta(encoding, &self.meta),
             meta: Some(match encoding {
                 UiTransactionEncoding::JsonParsed => parse_ui_transaction_status_meta(
@@ -999,7 +999,7 @@ mod test {
             .clone()
             .encode(UiTransactionEncoding::Json, None, false)
             .unwrap();
-        assert_eq!(full.transaction_id, Some(signature.to_string()));
+        assert_eq!(full.transaction_id, Some("02".repeat(64)));
 
         let accounts = tx.build_json_accounts(None, false).unwrap();
         assert!(
@@ -1067,7 +1067,7 @@ mod test {
 
         assert_eq!(
             serde_json::to_value(&encoded).unwrap()["transactionId"],
-            Signature::from([1u8; 64]).to_string()
+            "01".repeat(64)
         );
         assert_eq!(encoded.slot, 42);
         assert_eq!(encoded.block_time, Some(1234567890));

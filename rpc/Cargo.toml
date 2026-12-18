@@ -39,6 +39,7 @@ base64 = { workspace = true }
 bs58 = { workspace = true }
 crossbeam-channel = { workspace = true }
 dashmap = { workspace = true }
+hex = { workspace = true }
 itertools = { workspace = true }
 jsonrpc-core = { workspace = true }
 jsonrpc-core-client = { workspace = true }
@@ -113,7 +114,6 @@ wincode = { workspace = true }
 [dev-dependencies]
 agave-fs = { path = "../fs" }
 agave-reserved-account-keys = { path = "../reserved-account-keys", features = ["agave-unstable-api"] }
-hex = { workspace = true }
 serial_test = { workspace = true }
 solana-account = { workspace = true, features = ["wincode"] }
 solana-address-lookup-table-interface = { workspace = true }

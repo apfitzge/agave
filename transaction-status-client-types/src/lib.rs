@@ -22,7 +22,7 @@ use {
     solana_reward_info::RewardType,
     solana_signature::Signature,
     solana_transaction::{
-        SchemaRead, SchemaWrite,
+        SchemaRead, SchemaWrite, txid,
         versioned::{TransactionVersion, VersionedTransaction},
     },
     solana_transaction_context::transaction::TransactionReturnData,
@@ -114,7 +114,7 @@ pub struct UiConfirmedBlock {
     pub transactions: Option<Vec<EncodedTransactionWithStatusMeta>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signatures: Option<Vec<String>>,
-    /// The same lookup keys as `transactionId` in full responses.
+    /// The same hex IDs as `transactionId` in full responses, in block order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transaction_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,10 +248,15 @@ impl EncodedTransaction {
     }
 }
 
+/// Encode an RPC lookup key without exposing the padding used by v2 indexes.
+pub fn encode_transaction_id(key: &Signature) -> String {
+    txid::from_index_key(key).map_or_else(|| hex::encode(key.as_ref()), |id| txid::to_hex(&id))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodedTransactionWithStatusMeta {
-    /// RPC lookup key for full responses: the first signature before v2, or the hex message hash for v2.
+    /// Lowercase hex of the first signature before v2 (128 characters) or the v2 message hash (64).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transaction_id: Option<String>,
     pub transaction: EncodedTransaction,
