@@ -612,7 +612,7 @@ impl PubsubClient {
             "id":1,
             "method":"signatureSubscribe",
             "params":[
-                signature.to_string(),
+                solana_transaction::txid::display_index_key(signature),
                 config
             ]
         })
@@ -776,5 +776,42 @@ impl PubsubClient {
 
 #[cfg(test)]
 mod tests {
-    // see client-test/test/client.rs
+    use {
+        super::*,
+        futures_util::{SinkExt, StreamExt},
+        solana_hash::Hash,
+        solana_transaction::txid,
+        tokio::net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn test_blocking_signature_subscribe_formats_v2_index_key_as_hex() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let msg = ws.next().await.unwrap().unwrap();
+            let req: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            let resp = json!({ "jsonrpc": "2.0", "result": 1, "id": req["id"] });
+            ws.send(tungstenite::Message::Text(resp.to_string().into()))
+                .await
+                .unwrap();
+            req
+        });
+
+        let tx_hash = Hash::new_unique();
+        let v2_key = txid::index_key(&tx_hash);
+        let url = format!("ws://{addr}");
+        let sub_handle = tokio::task::spawn_blocking(move || {
+            let (sub, _rx) = PubsubClient::signature_subscribe(&url, &v2_key, None).unwrap();
+            drop(sub);
+        });
+
+        let req = server.await.unwrap();
+        sub_handle.await.unwrap();
+        assert_eq!(req["method"], json!("signatureSubscribe"));
+        assert_eq!(req["params"][0], json!(txid::to_hex(&tx_hash)));
+    }
 }

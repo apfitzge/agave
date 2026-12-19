@@ -46,6 +46,7 @@ use {
         response::*,
     },
     solana_signature::Signature,
+    solana_transaction::txid,
     solana_transaction_error::TransactionResult,
     solana_transaction_status_client_types::{
         EncodedConfirmedBlock, EncodedConfirmedTransactionWithStatusMeta, TransactionStatus,
@@ -1029,7 +1030,7 @@ impl RpcClient {
             }
         };
 
-        let signature = solana_transaction::txid::parse_index_key(&identifier)
+        let signature = txid::parse_index_key(&identifier)
             .ok_or_else(|| RpcError::ParseError("invalid transaction identifier".to_string()))?;
         // A mismatching RPC response signature indicates an issue with the RPC node, and
         // should not be passed along to confirmation methods. The transaction may or may
@@ -1590,7 +1591,7 @@ impl RpcClient {
         &self,
         signatures: &[Signature],
     ) -> RpcResult<Vec<Option<TransactionStatus>>> {
-        let signatures: Vec<_> = signatures.iter().map(|s| s.to_string()).collect();
+        let signatures: Vec<_> = signatures.iter().map(txid::display_index_key).collect();
         self.send(RpcRequest::GetSignatureStatuses, json!([signatures]))
             .await
     }
@@ -1659,7 +1660,7 @@ impl RpcClient {
         &self,
         signatures: &[Signature],
     ) -> RpcResult<Vec<Option<TransactionStatus>>> {
-        let signatures: Vec<_> = signatures.iter().map(|s| s.to_string()).collect();
+        let signatures: Vec<_> = signatures.iter().map(txid::display_index_key).collect();
         self.send(
             RpcRequest::GetSignatureStatuses,
             json!([signatures, {
@@ -1679,7 +1680,7 @@ impl RpcClient {
         signatures: &[Signature],
         config: solana_rpc_client_api::config::RpcSignatureStatusConfig,
     ) -> RpcResult<Vec<Option<TransactionStatus>>> {
-        let signatures: Vec<_> = signatures.iter().map(|s| s.to_string()).collect();
+        let signatures: Vec<_> = signatures.iter().map(txid::display_index_key).collect();
         self.send(
             RpcRequest::GetSignatureStatuses,
             json!([signatures, config]),
@@ -1752,7 +1753,7 @@ impl RpcClient {
         let result: Response<Vec<Option<TransactionStatus>>> = self
             .send(
                 RpcRequest::GetSignatureStatuses,
-                json!([[signature.to_string()]]),
+                json!([[txid::display_index_key(signature)]]),
             )
             .await?;
         Ok(result.value[0]
@@ -1825,7 +1826,7 @@ impl RpcClient {
         let result: Response<Vec<Option<TransactionStatus>>> = self
             .send(
                 RpcRequest::GetSignatureStatuses,
-                json!([[signature.to_string()], {
+                json!([[txid::display_index_key(signature)], {
                     "searchTransactionHistory": search_transaction_history
                 }]),
             )
@@ -2961,8 +2962,8 @@ impl RpcClient {
         config: GetConfirmedSignaturesForAddress2Config,
     ) -> ClientResult<Vec<RpcConfirmedTransactionStatusWithSignature>> {
         let config = RpcSignaturesForAddressConfig {
-            before: config.before.map(|signature| signature.to_string()),
-            until: config.until.map(|signature| signature.to_string()),
+            before: config.before.as_ref().map(txid::display_index_key),
+            until: config.until.as_ref().map(txid::display_index_key),
             limit: config.limit,
             commitment: config.commitment,
             min_context_slot: None,
@@ -3024,7 +3025,7 @@ impl RpcClient {
     ) -> ClientResult<EncodedConfirmedTransactionWithStatusMeta> {
         self.send(
             RpcRequest::GetTransaction,
-            json!([signature.to_string(), encoding]),
+            json!([txid::display_index_key(signature), encoding]),
         )
         .await
     }
@@ -3088,7 +3089,7 @@ impl RpcClient {
     ) -> ClientResult<EncodedConfirmedTransactionWithStatusMeta> {
         self.send(
             RpcRequest::GetTransaction,
-            json!([signature.to_string(), config]),
+            json!([txid::display_index_key(signature), config]),
         )
         .await
     }
@@ -4811,22 +4812,20 @@ impl RpcClient {
             commitment: Some(commitment),
             ..config
         };
-        self.send(
-            RpcRequest::RequestAirdrop,
-            json!([pubkey.to_string(), lamports, config]),
-        )
-        .await
-        .and_then(|signature: String| {
-            Signature::from_str(&signature).map_err(|err| {
-                ClientErrorKind::Custom(format!("signature deserialization failed: {err}")).into()
-            })
-        })
-        .map_err(|_| {
-            RpcError::ForUser(
-                "airdrop request failed. This can happen when the rate limit is reached."
-                    .to_string(),
+        let identifier: String = self
+            .send(
+                RpcRequest::RequestAirdrop,
+                json!([pubkey.to_string(), lamports, config]),
             )
-            .into()
+            .await
+            .map_err(|_| {
+                RpcError::ForUser(
+                    "airdrop request failed. This can happen when the rate limit is reached."
+                        .to_string(),
+                )
+            })?;
+        txid::parse_index_key(&identifier).ok_or_else(|| {
+            RpcError::ParseError("invalid transaction identifier".to_string()).into()
         })
     }
 
@@ -5011,7 +5010,7 @@ impl RpcClient {
         let result: Response<Vec<Option<TransactionStatus>>> = self
             .send(
                 RpcRequest::GetSignatureStatuses,
-                json!([[signature.to_string()]]),
+                json!([[txid::display_index_key(signature)]]),
             )
             .await?;
 
@@ -5323,5 +5322,165 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(&resp.value, &[keyed_account]);
+    }
+
+    type RecordedCalls = std::sync::Arc<std::sync::Mutex<Vec<(RpcRequest, Value)>>>;
+
+    struct RecordingSender {
+        recorded: RecordedCalls,
+        mock: MockSender,
+    }
+
+    impl RecordingSender {
+        fn new() -> (Self, RecordedCalls) {
+            let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    recorded: recorded.clone(),
+                    mock: MockSender::new("succeeds".to_string()),
+                },
+                recorded,
+            )
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RpcSender for RecordingSender {
+        async fn send(&self, request: RpcRequest, params: Value) -> ClientResult<Value> {
+            self.recorded
+                .lock()
+                .unwrap()
+                .push((request, params.clone()));
+            self.mock.send(request, params).await
+        }
+
+        fn get_transport_stats(&self) -> RpcTransportStats {
+            self.mock.get_transport_stats()
+        }
+
+        fn url(&self) -> String {
+            self.mock.url()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_request_airdrop_parses_hex_txid_and_base58_signature() {
+        let pubkey = Pubkey::new_unique();
+        let tx_hash = Hash::new_unique();
+        let expected_v2_key = txid::index_key(&tx_hash);
+        let hex_txid = txid::to_hex(&tx_hash);
+
+        let client = RpcClient::new_mock_with_mocks(
+            "succeeds".to_string(),
+            [(RpcRequest::RequestAirdrop, json!(hex_txid))].into(),
+        );
+        let returned = client.request_airdrop(&pubkey, 1_000).await.unwrap();
+        assert_eq!(returned, expected_v2_key);
+
+        let ed25519_sig = Signature::from([7u8; 64]);
+        let client = RpcClient::new_mock_with_mocks(
+            "succeeds".to_string(),
+            [(RpcRequest::RequestAirdrop, json!(ed25519_sig.to_string()))].into(),
+        );
+        let returned = client.request_airdrop(&pubkey, 1_000).await.unwrap();
+        assert_eq!(returned, ed25519_sig);
+
+        let client = RpcClient::new_mock_with_mocks(
+            "succeeds".to_string(),
+            [(RpcRequest::RequestAirdrop, json!("not-a-valid-id"))].into(),
+        );
+        let err = client.request_airdrop(&pubkey, 1_000).await.unwrap_err();
+        assert!(
+            matches!(
+                err.kind(),
+                ClientErrorKind::RpcError(RpcError::ParseError(_))
+            ),
+            "expected ParseError, got {err:?}"
+        );
+
+        let client = RpcClient::new_mock("fails".to_string());
+        let err = client.request_airdrop(&pubkey, 1_000).await.unwrap_err();
+        assert!(
+            matches!(err.kind(), ClientErrorKind::RpcError(RpcError::ForUser(_))),
+            "expected ForUser error on transport failure, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_outgoing_queries_format_v2_index_keys_as_hex_and_signatures_as_base58() {
+        let (sender, recorded) = RecordingSender::new();
+        let client = RpcClient::new_sender(sender, RpcClientConfig::default());
+
+        let tx_hash = Hash::new_unique();
+        let v2_key = txid::index_key(&tx_hash);
+        let v2_hex = txid::to_hex(&tx_hash);
+        let ed25519_sig = Signature::from([9u8; 64]);
+        let ed25519_b58 = ed25519_sig.to_string();
+
+        client
+            .get_signature_statuses(&[v2_key, ed25519_sig])
+            .await
+            .unwrap();
+        client
+            .get_signature_statuses_with_history(&[v2_key, ed25519_sig])
+            .await
+            .unwrap();
+        client
+            .get_signature_statuses_with_config(
+                &[v2_key, ed25519_sig],
+                RpcSignatureStatusConfig {
+                    search_transaction_history: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .get_signature_status_with_commitment(&v2_key, CommitmentConfig::confirmed())
+            .await
+            .unwrap();
+        client
+            .get_signature_status_with_commitment_and_history(
+                &v2_key,
+                CommitmentConfig::confirmed(),
+                true,
+            )
+            .await
+            .unwrap();
+        client
+            .get_signatures_for_address_with_config(
+                &Pubkey::new_unique(),
+                GetConfirmedSignaturesForAddress2Config {
+                    before: Some(v2_key),
+                    until: Some(ed25519_sig),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        client
+            .get_transaction(&v2_key, UiTransactionEncoding::Json)
+            .await
+            .unwrap();
+        client
+            .get_transaction_with_config(&v2_key, RpcTransactionConfig::default())
+            .await
+            .unwrap();
+        let _ = client
+            .get_num_blocks_since_signature_confirmation(&v2_key)
+            .await;
+
+        let calls = recorded.lock().unwrap();
+        assert_eq!(calls.len(), 9);
+        assert_eq!(calls[0].1[0], json!([v2_hex, ed25519_b58]));
+        assert_eq!(calls[1].1[0], json!([v2_hex, ed25519_b58]));
+        assert_eq!(calls[2].1[0], json!([v2_hex, ed25519_b58]));
+        assert_eq!(calls[3].1[0], json!([v2_hex]));
+        assert_eq!(calls[4].1[0], json!([v2_hex]));
+        assert_eq!(calls[5].1[1]["before"], json!(v2_hex));
+        assert_eq!(calls[5].1[1]["until"], json!(ed25519_b58));
+        assert_eq!(calls[6].1[0], json!(v2_hex));
+        assert_eq!(calls[7].1[0], json!(v2_hex));
+        assert_eq!(calls[8].1[0], json!([v2_hex]));
     }
 }
