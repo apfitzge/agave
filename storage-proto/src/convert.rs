@@ -265,17 +265,21 @@ impl TryFrom<generated::ConfirmedTransaction> for TransactionWithStatusMeta {
     type Error = DecodeError;
     fn try_from(value: generated::ConfirmedTransaction) -> std::result::Result<Self, Self::Error> {
         let meta = value.meta.map(|meta| meta.try_into()).transpose()?;
-        let transaction = value
+        let transaction: VersionedTransaction = value
             .transaction
-            .expect("transaction is required")
+            .ok_or_else(|| DecodeError {
+                bytes: Vec::new(),
+                source: ReadError::Custom("Missing transaction"),
+            })?
             .try_into()?;
         Ok(match meta {
             Some(meta) => Self::Complete(VersionedTransactionWithStatusMeta { transaction, meta }),
-            None => Self::MissingMetadata(
-                transaction
-                    .into_legacy_transaction()
-                    .expect("meta is required for versioned transactions"),
-            ),
+            None => Self::MissingMetadata(transaction.into_legacy_transaction().ok_or_else(
+                || DecodeError {
+                    bytes: Vec::new(),
+                    source: ReadError::Custom("Missing metadata for versioned transaction"),
+                },
+            )?),
         })
     }
 }
@@ -476,15 +480,29 @@ impl TryFrom<generated::Message> for VersionedMessage {
                 });
             }
         }
-        let header = value.header.expect("header is required").into();
+        let header = value
+            .header
+            .ok_or_else(|| DecodeError {
+                bytes: Vec::new(),
+                source: ReadError::Custom("Missing message header"),
+            })?
+            .into();
         let account_keys = value
             .account_keys
             .into_iter()
-            .map(|key| Pubkey::try_from(key).unwrap())
-            .collect();
+            .map(|key| {
+                Pubkey::try_from(key).map_err(|bytes| DecodeError {
+                    bytes,
+                    source: ReadError::Custom("Invalid account key"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let recent_blockhash = <[u8; HASH_BYTES]>::try_from(value.recent_blockhash)
             .map(Hash::new_from_array)
-            .unwrap();
+            .map_err(|bytes| DecodeError {
+                bytes,
+                source: ReadError::Custom("Invalid recent blockhash"),
+            })?;
         let instructions = value.instructions.into_iter().map(|ix| ix.into()).collect();
 
         // V1 and V2 always carry a config, even when all its fields are unset.
@@ -2351,5 +2369,53 @@ mod test {
             instructions: instructions(),
         });
         assert_pre_v2_round_trip(message);
+    }
+
+    #[test]
+    fn test_confirmed_transaction_try_from_rejects_missing_fields() {
+        let missing_tx = generated::ConfirmedTransaction {
+            transaction: None,
+            meta: None,
+        };
+        assert!(TransactionWithStatusMeta::try_from(missing_tx).is_err());
+
+        let v2_tx = VersionedTransaction::new_unsigned(VersionedMessage::V2(v1::Message {
+            header: header(),
+            config: v1::TransactionConfig::empty(),
+            lifetime_specifier: Hash::new_unique(),
+            account_keys: account_keys(),
+            instructions: instructions(),
+        }));
+        let missing_meta = generated::ConfirmedTransaction {
+            transaction: Some(v2_tx.into()),
+            meta: None,
+        };
+        assert!(TransactionWithStatusMeta::try_from(missing_meta).is_err());
+    }
+
+    #[test]
+    fn test_versioned_message_try_from_rejects_malformed_fields() {
+        let valid_msg = || {
+            generated::Message::from(VersionedMessage::Legacy(LegacyMessage {
+                header: header(),
+                account_keys: account_keys(),
+                recent_blockhash: Hash::new_unique(),
+                instructions: instructions(),
+            }))
+        };
+
+        let mut missing_header = valid_msg();
+        missing_header.header = None;
+        assert!(VersionedMessage::try_from(missing_header).is_err());
+
+        let mut bad_key = valid_msg();
+        bad_key.account_keys = vec![vec![1, 2, 3]];
+        let err = VersionedMessage::try_from(bad_key).unwrap_err();
+        assert_eq!(err.bytes, vec![1, 2, 3]);
+
+        let mut bad_hash = valid_msg();
+        bad_hash.recent_blockhash = vec![4, 5, 6];
+        let err = VersionedMessage::try_from(bad_hash).unwrap_err();
+        assert_eq!(err.bytes, vec![4, 5, 6]);
     }
 }
