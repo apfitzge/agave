@@ -253,6 +253,24 @@ pub fn encode_transaction_id(key: &Signature) -> String {
     txid::from_index_key(key).map_or_else(|| hex::encode(key.as_ref()), |id| txid::to_hex(&id))
 }
 
+/// Decode an RPC transaction identifier into its internal index key.
+///
+/// Accepts 64-character hex for v2 transaction IDs, 128-character hex for
+/// pre-v2 signatures (rejecting padded v2 index keys), and base58 for legacy
+/// pre-v2 signatures returned by `sendTransaction`, `getSignaturesForAddress`,
+/// and `logsSubscribe`.
+pub fn decode_transaction_id(input: &str) -> Option<Signature> {
+    if input.len() == 2 * solana_signature::SIGNATURE_BYTES {
+        let mut bytes = [0u8; solana_signature::SIGNATURE_BYTES];
+        hex::decode_to_slice(input, &mut bytes).ok()?;
+        let signature = Signature::from(bytes);
+        return txid::from_index_key(&signature)
+            .is_none()
+            .then_some(signature);
+    }
+    txid::parse_index_key(input)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodedTransactionWithStatusMeta {
@@ -955,6 +973,35 @@ mod test {
         serde_json::{from_value, json, to_value},
         test_case::test_case,
     };
+
+    #[test]
+    fn test_encode_and_decode_transaction_id_round_trip() {
+        let pre_v2_sig = Signature::from([0x11u8; solana_signature::SIGNATURE_BYTES]);
+        let pre_v2_hex = encode_transaction_id(&pre_v2_sig);
+        assert_eq!(pre_v2_hex.len(), 2 * solana_signature::SIGNATURE_BYTES);
+        assert_eq!(decode_transaction_id(&pre_v2_hex), Some(pre_v2_sig));
+        assert_eq!(
+            decode_transaction_id(&txid::display_index_key(&pre_v2_sig)),
+            Some(pre_v2_sig)
+        );
+        assert_eq!(
+            decode_transaction_id(&pre_v2_sig.to_string()),
+            Some(pre_v2_sig)
+        );
+
+        let v2_hash = solana_message::Hash::new_from_array([0x22u8; 32]);
+        let v2_key = txid::index_key(&v2_hash);
+        let v2_hex = encode_transaction_id(&v2_key);
+        assert_eq!(v2_hex.len(), 64);
+        assert_eq!(v2_hex, txid::display_index_key(&v2_key));
+        assert_eq!(decode_transaction_id(&v2_hex), Some(v2_key));
+
+        // Raw 128-char hex of a padded v2 index key must be rejected so internal
+        // 0xff padding is never accepted as a pre-v2 hex transaction ID.
+        assert_eq!(decode_transaction_id(&hex::encode(v2_key.as_ref())), None);
+        assert_eq!(decode_transaction_id(&"zz".repeat(64)), None);
+        assert_eq!(decode_transaction_id("not-a-valid-id"), None);
+    }
 
     #[test]
     fn test_decode_invalid_transaction() {

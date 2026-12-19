@@ -2205,10 +2205,8 @@ fn verify_hash(input: &str) -> Result<Hash> {
 
 pub(crate) fn parse_index_key(input: &str) -> Result<Signature> {
     if input.len() == 2 * solana_signature::SIGNATURE_BYTES {
-        let mut bytes = [0; solana_signature::SIGNATURE_BYTES];
-        hex::decode_to_slice(input, &mut bytes)
-            .map_err(|_| Error::invalid_params("Invalid hex signature"))?;
-        return Ok(Signature::from(bytes));
+        return solana_transaction_status::decode_transaction_id(input)
+            .ok_or_else(|| Error::invalid_params("Invalid hex signature"));
     }
     if let Some(id) = txid::from_hex(input) {
         return Ok(txid::index_key(&id));
@@ -7607,6 +7605,8 @@ pub mod tests {
             tx.signatures[0]
         );
         assert!(parse_index_key(&"zz".repeat(64)).is_err());
+        let padded_v2 = txid::index_key(&tx.message.hash());
+        assert!(parse_index_key(&hex::encode(padded_v2.as_ref())).is_err());
         let hash = tx.message.hash();
         let (_, before, until, _) = verify_and_parse_signatures_for_address_params(
             tx.message.account_keys[0].to_string(),
