@@ -357,7 +357,11 @@ impl ConfirmedBlock {
                 Some(
                     self.transactions
                         .into_iter()
-                        .map(|tx_with_meta| tx_with_meta.transaction_signature().to_string())
+                        .map(|tx_with_meta| {
+                            solana_transaction::txid::display_index_key(
+                                &tx_with_meta.transaction_signature(),
+                            )
+                        })
                         .collect(),
                 ),
                 None,
@@ -986,6 +990,66 @@ mod test {
             serde_json::to_value(ui_meta_parse_no_rewards).unwrap(),
             expected_json_output_value
         );
+    }
+
+    #[test]
+    fn test_confirmed_block_signatures_displays_v2_hex_txid() {
+        use solana_message::{v1, MessageHeader, VersionedMessage};
+        use solana_transaction::versioned::VersionedTransaction;
+
+        let legacy_sig = Signature::from([3u8; 64]);
+        let legacy_tx = TransactionWithStatusMeta::MissingMetadata(Transaction {
+            signatures: vec![legacy_sig],
+            ..Transaction::default()
+        });
+
+        let v2_message = VersionedMessage::V2(v1::Message::new(
+            MessageHeader {
+                num_required_signatures: 1,
+                ..MessageHeader::default()
+            },
+            v1::TransactionConfig::empty(),
+            solana_hash::Hash::default(),
+            vec![solana_pubkey::new_rand()],
+            vec![],
+        ));
+        let v2_tx = VersionedTransaction {
+            signatures: vec![Signature::from([4u8; 64])].into(),
+            message: v2_message,
+        };
+        let expected_v2_hex = encode_transaction_id(&v2_tx.index_key().unwrap());
+        let v2_with_meta = TransactionWithStatusMeta::Complete(VersionedTransactionWithStatusMeta {
+            transaction: v2_tx,
+            meta: TransactionStatusMeta::default(),
+        });
+
+        let block = ConfirmedBlock {
+            previous_blockhash: String::new(),
+            blockhash: String::new(),
+            parent_slot: 0,
+            transactions: vec![legacy_tx, v2_with_meta],
+            rewards: vec![],
+            num_partitions: None,
+            block_time: None,
+            block_height: None,
+        };
+
+        let encoded = block
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Signatures,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                },
+            )
+            .unwrap();
+
+        let signatures = encoded.signatures.expect("signatures present");
+        assert_eq!(signatures.len(), 2);
+        assert_eq!(signatures[0], legacy_sig.to_string());
+        assert_eq!(signatures[1], expected_v2_hex);
+        assert_eq!(signatures[1].len(), 64);
     }
 
     #[test]
