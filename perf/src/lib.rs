@@ -1,6 +1,7 @@
 #![cfg(feature = "agave-unstable-api")]
 pub mod data_budget;
 pub mod deduper;
+pub mod mldsa_cache;
 pub mod packet;
 pub mod sigverify;
 #[cfg(feature = "dev-context-only-utils")]
