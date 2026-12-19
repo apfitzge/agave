@@ -1227,10 +1227,26 @@ impl JsonRpcRequestProcessor {
             encoding,
             config.max_supported_transaction_version,
         )?;
+        let transaction_details = config.transaction_details.unwrap_or_default();
+        let omit_signatures = config.omit_signatures.unwrap_or(false);
+        if omit_signatures
+            && transaction_details == TransactionDetails::Full
+            && matches!(
+                encoding,
+                UiTransactionEncoding::Binary
+                    | UiTransactionEncoding::Base58
+                    | UiTransactionEncoding::Base64
+            )
+        {
+            return Err(Error::invalid_params(
+                "omitSignatures: true is only supported with json or jsonParsed encoding",
+            ));
+        }
         let encoding_options = BlockEncodingOptions {
-            transaction_details: config.transaction_details.unwrap_or_default(),
+            transaction_details,
             show_rewards: config.rewards.unwrap_or(true),
             max_supported_transaction_version: config.max_supported_transaction_version,
+            omit_signatures,
         };
         let commitment = config.commitment.unwrap_or_default();
         check_is_at_least_confirmed(commitment)?;
@@ -1735,6 +1751,19 @@ impl JsonRpcRequestProcessor {
             encoding,
             max_supported_transaction_version,
         )?;
+        let omit_signatures = config.omit_signatures.unwrap_or(false);
+        if omit_signatures
+            && matches!(
+                encoding,
+                UiTransactionEncoding::Binary
+                    | UiTransactionEncoding::Base58
+                    | UiTransactionEncoding::Base64
+            )
+        {
+            return Err(Error::invalid_params(
+                "omitSignatures: true is only supported with json or jsonParsed encoding",
+            ));
+        }
         let commitment = config.commitment.unwrap_or_default();
         check_is_at_least_confirmed(commitment)?;
 
@@ -1772,7 +1801,13 @@ impl JsonRpcRequestProcessor {
 
         let encode_transaction =
                 |confirmed_tx_with_meta: ConfirmedTransactionWithStatusMeta| -> Result<EncodedConfirmedTransactionWithStatusMeta> {
-                    Ok(confirmed_tx_with_meta.encode(encoding, max_supported_transaction_version).map_err(RpcCustomError::from)?)
+                    Ok(confirmed_tx_with_meta
+                        .encode_with_omit_signatures(
+                            encoding,
+                            max_supported_transaction_version,
+                            omit_signatures,
+                        )
+                        .map_err(RpcCustomError::from)?)
                 };
         let is_in_confirmed_bank = |slot| {
             commitment.is_confirmed()
@@ -8405,6 +8440,7 @@ pub mod tests {
                     rewards: Some(false),
                     commitment: None,
                     max_supported_transaction_version: None,
+                    omit_signatures: None,
                 },
             ])),
         );
@@ -8447,6 +8483,7 @@ pub mod tests {
                     rewards: Some(true),
                     commitment: None,
                     max_supported_transaction_version: None,
+                    omit_signatures: None,
                 },
             ])),
         );
@@ -8456,6 +8493,70 @@ pub mod tests {
         assert!(confirmed_block.transactions.is_none());
         assert!(confirmed_block.signatures.is_none());
         assert_eq!(confirmed_block.rewards.unwrap(), vec![]);
+
+        // omitSignatures: true on getBlock omits raw signatures while keeping transactionId, message, and meta
+        let request = create_test_request(
+            "getBlock",
+            Some(json!([0u64, {"omitSignatures": true, "rewards": false}])),
+        );
+        let block_omitted: UiConfirmedBlock =
+            parse_success_result(rpc.handle_request_sync(request));
+        let txs = block_omitted.transactions.unwrap();
+        assert_eq!(txs.len(), confirmed_block_signatures.len());
+        for (i, tx) in txs.iter().enumerate() {
+            assert_eq!(
+                tx.transaction_id.as_deref(),
+                Some(hex::encode(confirmed_block_signatures[i]).as_str())
+            );
+            assert!(tx.meta.is_some());
+            let EncodedTransaction::Json(ui_tx) = &tx.transaction else {
+                panic!("expected json transaction");
+            };
+            assert!(ui_tx.signatures.is_empty());
+        }
+
+        // omitSignatures: false preserves signatures
+        let request = create_test_request(
+            "getBlock",
+            Some(json!([0u64, {"omitSignatures": false, "rewards": false}])),
+        );
+        let block_with_sigs: UiConfirmedBlock =
+            parse_success_result(rpc.handle_request_sync(request));
+        let txs_with_sigs = block_with_sigs.transactions.unwrap();
+        let EncodedTransaction::Json(first_ui_tx) = &txs_with_sigs[0].transaction else {
+            panic!("expected json transaction");
+        };
+        assert_eq!(first_ui_tx.signatures.len(), 1);
+
+        // omitSignatures: true on getTransaction omits signatures while preserving transactionId and meta
+        let tx_id = hex::encode(confirmed_block_signatures[0]);
+        let request = create_test_request(
+            "getTransaction",
+            Some(json!([tx_id, {"omitSignatures": true}])),
+        );
+        let tx_omitted: Value = parse_success_result(rpc.handle_request_sync(request));
+        assert_eq!(tx_omitted["transactionId"], tx_id);
+        assert!(tx_omitted["meta"].is_object());
+        assert_eq!(tx_omitted["transaction"]["signatures"], json!([]));
+
+        // omitSignatures: true with binary encoding is rejected with invalid_params
+        for encoding in ["base64", "base58", "binary"] {
+            let block_req = create_test_request(
+                "getBlock",
+                Some(json!([0u64, {"encoding": encoding, "omitSignatures": true}])),
+            );
+            let block_resp: Value =
+                serde_json::to_value(rpc.handle_request_sync(block_req)).unwrap();
+            assert_eq!(block_resp["error"]["code"], -32602);
+
+            let tx_req = create_test_request(
+                "getTransaction",
+                Some(json!([tx_id, {"encoding": encoding, "omitSignatures": true}])),
+            );
+            let tx_resp: Value =
+                serde_json::to_value(rpc.handle_request_sync(tx_req)).unwrap();
+            assert_eq!(tx_resp["error"]["code"], -32602);
+        }
     }
 
     #[test]
