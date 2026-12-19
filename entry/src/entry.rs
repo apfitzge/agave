@@ -190,10 +190,31 @@ where
     /// Verifies all collected signatures in parallel on the current rayon
     /// thread pool, checking each signature individually.
     pub fn verify(&self) -> Result<()> {
+        let all_headers_valid = self.transactions.iter().all(|tx| {
+            let num_signers = usize::from(tx.num_required_signatures());
+            num_signers > 0
+                && tx.static_account_keys().len() >= num_signers
+                && tx.signatures().len() == num_signers
+        });
+        if !all_headers_valid {
+            return Err(TransactionError::SignatureFailure);
+        }
+
         let all_valid = self
             .transactions
             .par_iter()
-            .all(verify_transaction_view_signatures);
+            .flat_map(|tx| {
+                let num_signers = usize::from(tx.num_required_signatures());
+                (0..num_signers).into_par_iter().map(move |index| {
+                    let signature = tx
+                        .signatures()
+                        .nth(index)
+                        .expect("signature count checked above");
+                    let signer = &tx.static_account_keys()[index];
+                    signature.verify(signer, tx.message_data())
+                })
+            })
+            .all(|valid| valid);
 
         if all_valid {
             Ok(())
@@ -1275,5 +1296,80 @@ mod tests {
                 "invalid transaction config mask"
             ))
         ));
+    }
+
+    fn build_two_signer_mldsa44_tx(seed_a: u8, seed_b: u8) -> VersionedTransaction {
+        use {
+            solana_message::{AccountMeta, Instruction, VersionedMessage, v1},
+            solana_ml_dsa_keypair::MlDsa44Keypair,
+            solana_pubkey::Pubkey,
+        };
+        let payer = MlDsa44Keypair::from_seed(&[seed_a; 32]);
+        let cosigner = MlDsa44Keypair::from_seed(&[seed_b; 32]);
+        let ix = Instruction::new_with_bytes(
+            Pubkey::new_unique(),
+            b"mldsa-multisig",
+            vec![AccountMeta::new_readonly(cosigner.address(), true)],
+        );
+        let message = v1::Message::try_compile_with_config(
+            &payer.address(),
+            &[ix],
+            Hash::new_unique(),
+            v1::TransactionConfig::empty(),
+        )
+        .unwrap();
+        VersionedTransaction::try_new_typed(VersionedMessage::V2(message), &[&payer, &cosigner])
+            .unwrap()
+    }
+
+    #[test]
+    fn test_unverified_signatures_verify_parallel_multisig_mldsa44() {
+        let tx0 = build_two_signer_mldsa44_tx(1, 2);
+        let tx1 = build_two_signer_mldsa44_tx(3, 4);
+        let views: Vec<_> = [tx0.clone(), tx1]
+            .into_iter()
+            .map(|tx| {
+                UnsanitizedTransactionView::try_new_unsanitized(
+                    bytes::Bytes::from(wincode::serialize(&tx).unwrap()),
+                )
+                .unwrap()
+            })
+            .collect();
+        let unverified = UnverifiedSignatures {
+            transactions: views,
+        };
+        assert_eq!(unverified.verify(), Ok(()));
+
+        // Corrupt the second ML-DSA-44 signature and verify failure.
+        let mut bad_bytes = wincode::serialize(&tx0).unwrap();
+        let last = bad_bytes.len() - 1;
+        // Signature bytes appear before the message in wire format; flip a byte
+        // inside the second signature payload (well after the first 3734B sig).
+        let second_sig_offset = 4000;
+        assert!(second_sig_offset < last);
+        bad_bytes[second_sig_offset] ^= 0x01;
+        let bad_view =
+            UnsanitizedTransactionView::try_new_unsanitized(bytes::Bytes::from(bad_bytes)).unwrap();
+        let bad_unverified = UnverifiedSignatures {
+            transactions: vec![bad_view],
+        };
+        assert_eq!(
+            bad_unverified.verify(),
+            Err(TransactionError::SignatureFailure)
+        );
+    }
+
+    #[test]
+    fn test_unverified_signatures_verify_rejects_mismatched_signer_count() {
+        let mut tx = test_tx();
+        tx.message.header.num_required_signatures = 127;
+        let view = UnsanitizedTransactionView::try_new_unsanitized(bytes::Bytes::from(
+            wincode::serialize(&tx).unwrap(),
+        ))
+        .unwrap();
+        let unverified = UnverifiedSignatures {
+            transactions: vec![view],
+        };
+        assert_eq!(unverified.verify(), Err(TransactionError::SignatureFailure));
     }
 }
