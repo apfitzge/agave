@@ -500,7 +500,7 @@ impl TransactionWithStatusMeta {
         match self {
             Self::MissingMetadata(ref transaction) => Ok(EncodedTransactionWithStatusMeta {
                 version: None,
-                transaction_id: None,
+                transaction_id: transaction.signatures.first().map(encode_transaction_id),
                 transaction: transaction.build_json_accounts(),
                 meta: None,
             }),
@@ -599,7 +599,10 @@ impl VersionedTransactionWithStatusMeta {
         };
 
         Ok(EncodedTransactionWithStatusMeta {
-            transaction_id: None,
+            transaction_id: self
+                .transaction
+                .index_key()
+                .map(|key| encode_transaction_id(&key)),
             transaction: EncodedTransaction::Accounts(UiAccountsList {
                 signatures: UiSignature::encode_signatures(&self.transaction),
                 account_keys,
@@ -1002,11 +1005,43 @@ mod test {
         assert_eq!(full.transaction_id, Some("02".repeat(64)));
 
         let accounts = tx.build_json_accounts(None, false).unwrap();
-        assert!(
-            serde_json::to_value(accounts)
-                .unwrap()
-                .get("transactionId")
-                .is_none()
+        assert_eq!(accounts.transaction_id, Some("02".repeat(64)));
+        assert_eq!(
+            serde_json::to_value(accounts).unwrap()["transactionId"],
+            "02".repeat(64)
+        );
+    }
+
+    #[test]
+    fn test_build_json_accounts_populates_transaction_id() {
+        let v0_sig = Signature::from([0x11; 64]);
+        let v0_tx = VersionedTransactionWithStatusMeta {
+            transaction: VersionedTransaction {
+                signatures: vec![v0_sig].into(),
+                message: VersionedMessage::V0(solana_message::v0::Message::default()),
+            },
+            meta: TransactionStatusMeta::default(),
+        };
+        let encoded_v0 = v0_tx.build_json_accounts(Some(0), false).unwrap();
+        assert_eq!(encoded_v0.transaction_id, Some("11".repeat(64)));
+
+        let v2_sig = Signature::from([0x22; 64]);
+        let v2_tx = VersionedTransaction {
+            signatures: vec![v2_sig].into(),
+            message: VersionedMessage::V2(solana_message::v1::Message::default()),
+        };
+        let expected_v2_id = encode_transaction_id(&v2_tx.index_key().unwrap());
+        assert_eq!(expected_v2_id.len(), 64);
+
+        let v2_with_meta = VersionedTransactionWithStatusMeta {
+            transaction: v2_tx,
+            meta: TransactionStatusMeta::default(),
+        };
+        let encoded_v2 = v2_with_meta.build_json_accounts(Some(2), false).unwrap();
+        assert_eq!(encoded_v2.transaction_id, Some(expected_v2_id.clone()));
+        assert_eq!(
+            serde_json::to_value(&encoded_v2).unwrap()["transactionId"],
+            expected_v2_id
         );
     }
 
