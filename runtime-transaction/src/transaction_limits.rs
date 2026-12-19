@@ -5,7 +5,7 @@ use {
     agave_feature_set::FeatureSet,
     agave_transaction_view::transaction_config_view::TransactionConfigView,
     ahash::AHashSet,
-    solana_compute_budget::compute_budget_limits::{MAX_HEAP_FRAME_BYTES, MIN_HEAP_FRAME_BYTES},
+
     solana_message::{AccountKeys, v1},
     solana_pubkey::Pubkey,
     solana_svm_transaction::svm_transaction::SVMStaticTransaction,
@@ -14,6 +14,8 @@ use {
     solana_transaction_error::{TransactionError, TransactionResult},
     std::cell::RefCell,
 };
+
+pub use solana_compute_budget::compute_budget_limits::{MAX_HEAP_FRAME_BYTES, MIN_HEAP_FRAME_BYTES};
 
 /// Maximum serialized transaction size for legacy and v0 transactions, in bytes.
 const MAX_LEGACY_AND_V0_TRANSACTION_SIZE: usize = 1232;

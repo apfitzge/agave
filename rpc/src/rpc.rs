@@ -3947,6 +3947,21 @@ fn resolve_transaction_view<D: AsRef<[u8]>>(
             "decoded data too large: {size} bytes (max: {max_size} bytes)"
         )));
     }
+    if let Some(heap_size) = transaction
+        .transaction_config()
+        .and_then(|config| config.requested_heap_size())
+        && (!(solana_runtime_transaction::transaction_limits::MIN_HEAP_FRAME_BYTES
+            ..=solana_runtime_transaction::transaction_limits::MAX_HEAP_FRAME_BYTES)
+            .contains(&heap_size)
+            || !heap_size.is_multiple_of(1024))
+    {
+        return Err(Error::invalid_params(format!(
+            "invalid transaction: requested heap size {heap_size} bytes must be a multiple of \
+             1024 in [{}, {}]",
+            solana_runtime_transaction::transaction_limits::MIN_HEAP_FRAME_BYTES,
+            solana_runtime_transaction::transaction_limits::MAX_HEAP_FRAME_BYTES,
+        )));
+    }
     let loaded_addresses = bank
         .load_addresses_for_view(&transaction)
         .map(|(loaded_addresses, _deactivation_slot)| loaded_addresses)
@@ -9761,6 +9776,60 @@ pub mod tests {
         let error = resolve_transaction_view(view, &bank).err();
 
         assert_eq!(error, expected_error);
+    }
+
+    #[test]
+    fn test_resolve_transaction_view_rejects_invalid_heap_size() {
+        use solana_runtime_transaction::transaction_limits::{
+            MAX_HEAP_FRAME_BYTES, MIN_HEAP_FRAME_BYTES,
+        };
+        let GenesisConfigInfo {
+            genesis_config,
+            mint_keypair,
+            ..
+        } = create_genesis_config(1_000_000);
+        let bank = Bank::new_for_tests(&genesis_config);
+
+        let build_view = |heap_size: u32| {
+            let message = solana_message::v1::Message::new(
+                solana_message::MessageHeader {
+                    num_required_signatures: 1,
+                    num_readonly_signed_accounts: 0,
+                    num_readonly_unsigned_accounts: 1,
+                },
+                solana_message::v1::TransactionConfig {
+                    heap_size: Some(heap_size),
+                    ..solana_message::v1::TransactionConfig::empty()
+                },
+                bank.last_blockhash(),
+                vec![mint_keypair.pubkey(), Pubkey::new_unique()],
+                vec![],
+            );
+            let tx = VersionedTransaction::try_new(
+                VersionedMessage::V2(message),
+                &[&mint_keypair],
+            )
+            .unwrap();
+            let wire = wincode::serialize(&tx).unwrap();
+            SanitizedTransactionView::try_new_sanitized(wire).unwrap()
+        };
+
+        for bad_heap in [
+            MIN_HEAP_FRAME_BYTES - 1024,
+            MIN_HEAP_FRAME_BYTES + 1,
+            MAX_HEAP_FRAME_BYTES + 1024,
+        ] {
+            let err = resolve_transaction_view(build_view(bad_heap), &bank).unwrap_err();
+            assert_eq!(
+                err,
+                Error::invalid_params(format!(
+                    "invalid transaction: requested heap size {bad_heap} bytes must be a \
+                     multiple of 1024 in [{MIN_HEAP_FRAME_BYTES}, {MAX_HEAP_FRAME_BYTES}]"
+                ))
+            );
+        }
+
+        assert!(resolve_transaction_view(build_view(MIN_HEAP_FRAME_BYTES), &bank).is_ok());
     }
 
     #[test]
