@@ -598,10 +598,23 @@ impl VersionedTransactionWithStatusMeta {
             }
         };
 
+        let signatures = match &self.transaction.message {
+            VersionedMessage::V2(_) => self
+                .transaction
+                .index_key()
+                .map(|key| {
+                    vec![UiSignature::Legacy(
+                        solana_transaction::txid::display_index_key(&key),
+                    )]
+                })
+                .unwrap_or_default(),
+            _ => UiSignature::encode_signatures(&self.transaction),
+        };
+
         Ok(EncodedTransactionWithStatusMeta {
             transaction_id: None,
             transaction: EncodedTransaction::Accounts(UiAccountsList {
-                signatures: UiSignature::encode_signatures(&self.transaction),
+                signatures,
                 account_keys,
             }),
             meta: Some(build_simple_ui_transaction_status_meta(
@@ -1135,5 +1148,131 @@ mod test {
             EncodedTransaction::Binary(encoded, TransactionBinaryEncoding::Base64).decode(),
             Some(transaction)
         );
+    }
+    #[test]
+    fn test_confirmed_block_accounts_emits_v2_hex_txid_instead_of_pq_signature() {
+        use {
+            solana_message::{v0, v1, MessageHeader, VersionedMessage},
+            solana_transaction::versioned::VersionedTransaction,
+        };
+
+        let legacy_sig = Signature::from([3u8; 64]);
+        let legacy_tx = TransactionWithStatusMeta::MissingMetadata(Transaction {
+            signatures: vec![legacy_sig],
+            ..Transaction::default()
+        });
+
+        let v0_sig = Signature::from([4u8; 64]);
+        let v0_tx = TransactionWithStatusMeta::Complete(VersionedTransactionWithStatusMeta {
+            transaction: VersionedTransaction {
+                signatures: vec![v0_sig].into(),
+                message: VersionedMessage::V0(v0::Message::default()),
+            },
+            meta: TransactionStatusMeta::default(),
+        });
+
+        // Build a V2 ML-DSA-44 transaction via wire format (scheme 0x01 + 1B bump + 1312B pubkey + 2420B sig).
+        let v2_message = VersionedMessage::V2(v1::Message::new(
+            MessageHeader {
+                num_required_signatures: 1,
+                ..MessageHeader::default()
+            },
+            v1::TransactionConfig::empty(),
+            solana_hash::Hash::default(),
+            vec![solana_pubkey::new_rand()],
+            vec![],
+        ));
+        let ed25519_v2_tx = VersionedTransaction {
+            signatures: vec![Signature::from([5u8; 64])].into(),
+            message: v2_message,
+        };
+        let mut wire = wincode::serialize(&ed25519_v2_tx).unwrap();
+        // Replace trailing 1B Ed25519 scheme (0x00) + 64B Ed25519 signature with ML-DSA-44 (0x01 + 3733B).
+        wire.truncate(wire.len() - 65);
+        wire.push(0x01); // SignatureScheme::MlDsa44
+        wire.push(254u8); // bump
+        wire.extend(std::iter::repeat_n(0xabu8, 1312)); // ML-DSA-44 public key
+        wire.extend(std::iter::repeat_n(0xcdu8, 2420)); // ML-DSA-44 signature
+        let v2_tx: VersionedTransaction = wincode::deserialize(&wire).unwrap();
+
+        let expected_v2_hex = encode_transaction_id(&v2_tx.index_key().unwrap());
+        assert_eq!(expected_v2_hex.len(), 64);
+
+        let v2_with_meta = VersionedTransactionWithStatusMeta {
+            transaction: v2_tx,
+            meta: TransactionStatusMeta::default(),
+        };
+
+        let full_v2 = v2_with_meta
+            .clone()
+            .encode(UiTransactionEncoding::Json, Some(2), false)
+            .unwrap();
+        let full_v2_json = serde_json::to_string(&full_v2).unwrap();
+
+        let block = ConfirmedBlock {
+            previous_blockhash: String::new(),
+            blockhash: String::new(),
+            parent_slot: 0,
+            transactions: vec![
+                legacy_tx,
+                v0_tx,
+                TransactionWithStatusMeta::Complete(v2_with_meta),
+            ],
+            rewards: vec![],
+            num_partitions: None,
+            block_time: None,
+            block_height: None,
+        };
+
+        let encoded = block
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Accounts,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                },
+            )
+            .unwrap();
+
+        let txs = encoded.transactions.expect("transactions present");
+        assert_eq!(txs.len(), 3);
+
+        // Legacy transaction keeps standard base58 signature
+        let EncodedTransaction::Accounts(legacy_accounts) = &txs[0].transaction else {
+            panic!("expected Accounts encoding for legacy tx");
+        };
+        assert_eq!(
+            legacy_accounts.signatures,
+            vec![UiSignature::Legacy(legacy_sig.to_string())]
+        );
+
+        // v0 transaction keeps standard base58 signature
+        let EncodedTransaction::Accounts(v0_accounts) = &txs[1].transaction else {
+            panic!("expected Accounts encoding for v0 tx");
+        };
+        assert_eq!(
+            v0_accounts.signatures,
+            vec![UiSignature::Legacy(v0_sig.to_string())]
+        );
+
+        // V2 ML-DSA-44 transaction emits 64-char hex txid instead of full PQ signature
+        let EncodedTransaction::Accounts(v2_accounts) = &txs[2].transaction else {
+            panic!("expected Accounts encoding for v2 tx");
+        };
+        assert_eq!(
+            v2_accounts.signatures,
+            vec![UiSignature::Legacy(expected_v2_hex.clone())]
+        );
+
+        let accounts_v2_json = serde_json::to_string(&txs[2]).unwrap();
+        let accounts_v2_value: serde_json::Value = serde_json::from_str(&accounts_v2_json).unwrap();
+        assert_eq!(
+            accounts_v2_value["transaction"]["signatures"],
+            serde_json::json!([expected_v2_hex])
+        );
+        // Full ML-DSA-44 JSON carries >7,400 hex chars of signature+pubkey; accounts mode is compact
+        assert!(full_v2_json.len() > 7_500);
+        assert!(accounts_v2_json.len() < 1_000);
     }
 }
