@@ -750,6 +750,7 @@ pub(crate) fn encode_confirmed_block(
             transaction_details: TransactionDetails::Full,
             show_rewards: true,
             max_supported_transaction_version: Some(2),
+            include_signatures: true,
         },
     )?;
 

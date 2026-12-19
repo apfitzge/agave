@@ -69,6 +69,7 @@ pub struct BlockEncodingOptions {
     pub transaction_details: TransactionDetails,
     pub show_rewards: bool,
     pub max_supported_transaction_version: Option<u8>,
+    pub include_signatures: bool,
 }
 
 /// Represents types that can be encoded into one of several encoding formats
@@ -341,10 +342,11 @@ impl ConfirmedBlock {
                     self.transactions
                         .into_iter()
                         .map(|tx_with_meta| {
-                            tx_with_meta.encode(
+                            tx_with_meta.encode_with_options(
                                 encoding,
                                 options.max_supported_transaction_version,
                                 options.show_rewards,
+                                options.include_signatures,
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?,
@@ -472,16 +474,37 @@ impl TransactionWithStatusMeta {
         max_supported_transaction_version: Option<u8>,
         show_rewards: bool,
     ) -> Result<EncodedTransactionWithStatusMeta, EncodeError> {
+        self.encode_with_options(encoding, max_supported_transaction_version, show_rewards, true)
+    }
+
+    pub fn encode_with_options(
+        self,
+        encoding: UiTransactionEncoding,
+        max_supported_transaction_version: Option<u8>,
+        show_rewards: bool,
+        include_signatures: bool,
+    ) -> Result<EncodedTransactionWithStatusMeta, EncodeError> {
         match self {
-            Self::MissingMetadata(ref transaction) => Ok(EncodedTransactionWithStatusMeta {
-                version: None,
-                transaction_id: transaction.signatures.first().map(encode_transaction_id),
-                transaction: transaction.encode(encoding),
-                meta: None,
-            }),
-            Self::Complete(tx_with_meta) => {
-                tx_with_meta.encode(encoding, max_supported_transaction_version, show_rewards)
+            Self::MissingMetadata(ref transaction) => {
+                let mut encoded_tx = transaction.encode(encoding);
+                if !include_signatures
+                    && let EncodedTransaction::Json(ref mut ui_tx) = encoded_tx
+                {
+                    ui_tx.signatures.clear();
+                }
+                Ok(EncodedTransactionWithStatusMeta {
+                    version: None,
+                    transaction_id: transaction.signatures.first().map(encode_transaction_id),
+                    transaction: encoded_tx,
+                    meta: None,
+                })
             }
+            Self::Complete(tx_with_meta) => tx_with_meta.encode_with_options(
+                encoding,
+                max_supported_transaction_version,
+                show_rewards,
+                include_signatures,
+            ),
         }
     }
 
@@ -542,6 +565,16 @@ impl VersionedTransactionWithStatusMeta {
         max_supported_transaction_version: Option<u8>,
         show_rewards: bool,
     ) -> Result<EncodedTransactionWithStatusMeta, EncodeError> {
+        self.encode_with_options(encoding, max_supported_transaction_version, show_rewards, true)
+    }
+
+    pub fn encode_with_options(
+        self,
+        encoding: UiTransactionEncoding,
+        max_supported_transaction_version: Option<u8>,
+        show_rewards: bool,
+        include_signatures: bool,
+    ) -> Result<EncodedTransactionWithStatusMeta, EncodeError> {
         let version = self.validate_version(max_supported_transaction_version)?;
 
         Ok(EncodedTransactionWithStatusMeta {
@@ -549,7 +582,12 @@ impl VersionedTransactionWithStatusMeta {
                 .transaction
                 .index_key()
                 .map(|key| encode_transaction_id(&key)),
-            transaction: self.transaction.encode_with_meta(encoding, &self.meta),
+            transaction: encode_versioned_transaction_with_meta(
+                &self.transaction,
+                encoding,
+                &self.meta,
+                include_signatures,
+            ),
             meta: Some(match encoding {
                 UiTransactionEncoding::JsonParsed => parse_ui_transaction_status_meta(
                     self.meta,
@@ -651,6 +689,53 @@ impl ConfirmedTransactionWithStatusMeta {
     }
 }
 
+fn encode_versioned_transaction_with_meta(
+    transaction: &VersionedTransaction,
+    encoding: UiTransactionEncoding,
+    meta: &TransactionStatusMeta,
+    include_signatures: bool,
+) -> EncodedTransaction {
+    match encoding {
+        UiTransactionEncoding::Binary => EncodedTransaction::LegacyBinary(
+            bs58::encode(serialize_versioned_transaction(transaction)).into_string(),
+        ),
+        UiTransactionEncoding::Base58 => EncodedTransaction::Binary(
+            bs58::encode(serialize_versioned_transaction(transaction)).into_string(),
+            TransactionBinaryEncoding::Base58,
+        ),
+        UiTransactionEncoding::Base64 => EncodedTransaction::Binary(
+            BASE64_STANDARD.encode(serialize_versioned_transaction(transaction)),
+            TransactionBinaryEncoding::Base64,
+        ),
+        UiTransactionEncoding::Json => EncodedTransaction::Json(UiTransaction {
+            signatures: if include_signatures {
+                UiSignature::encode_signatures(transaction)
+            } else {
+                Vec::new()
+            },
+            message: UiMessage::Raw(UiRawMessage::from(&transaction.message)),
+        }),
+        UiTransactionEncoding::JsonParsed => EncodedTransaction::Json(UiTransaction {
+            signatures: if include_signatures {
+                UiSignature::encode_signatures(transaction)
+            } else {
+                Vec::new()
+            },
+            message: match &transaction.message {
+                VersionedMessage::Legacy(message) => {
+                    message.encode(UiTransactionEncoding::JsonParsed)
+                }
+                VersionedMessage::V0(message) => {
+                    message.encode_with_meta(UiTransactionEncoding::JsonParsed, meta)
+                }
+                VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
+                    message.encode(UiTransactionEncoding::JsonParsed)
+                }
+            },
+        }),
+    }
+}
+
 impl EncodableWithMeta for VersionedTransaction {
     type Encoded = EncodedTransaction;
     fn encode_with_meta(
@@ -658,37 +743,7 @@ impl EncodableWithMeta for VersionedTransaction {
         encoding: UiTransactionEncoding,
         meta: &TransactionStatusMeta,
     ) -> Self::Encoded {
-        match encoding {
-            UiTransactionEncoding::Binary => EncodedTransaction::LegacyBinary(
-                bs58::encode(serialize_versioned_transaction(self)).into_string(),
-            ),
-            UiTransactionEncoding::Base58 => EncodedTransaction::Binary(
-                bs58::encode(serialize_versioned_transaction(self)).into_string(),
-                TransactionBinaryEncoding::Base58,
-            ),
-            UiTransactionEncoding::Base64 => EncodedTransaction::Binary(
-                BASE64_STANDARD.encode(serialize_versioned_transaction(self)),
-                TransactionBinaryEncoding::Base64,
-            ),
-            UiTransactionEncoding::Json => EncodedTransaction::Json(UiTransaction {
-                signatures: UiSignature::encode_signatures(self),
-                message: UiMessage::Raw(UiRawMessage::from(&self.message)),
-            }),
-            UiTransactionEncoding::JsonParsed => EncodedTransaction::Json(UiTransaction {
-                signatures: UiSignature::encode_signatures(self),
-                message: match &self.message {
-                    VersionedMessage::Legacy(message) => {
-                        message.encode(UiTransactionEncoding::JsonParsed)
-                    }
-                    VersionedMessage::V0(message) => {
-                        message.encode_with_meta(UiTransactionEncoding::JsonParsed, meta)
-                    }
-                    VersionedMessage::V1(message) | VersionedMessage::V2(message) => {
-                        message.encode(UiTransactionEncoding::JsonParsed)
-                    }
-                },
-            }),
-        }
+        encode_versioned_transaction_with_meta(self, encoding, meta, true)
     }
 }
 
@@ -1135,5 +1190,219 @@ mod test {
             EncodedTransaction::Binary(encoded, TransactionBinaryEncoding::Base64).decode(),
             Some(transaction)
         );
+    }
+
+    fn build_mldsa44_v2_tx_with_meta(seed_byte: u8) -> TransactionWithStatusMeta {
+        let mut seed = [0u8; 32];
+        seed[0] = seed_byte;
+        seed[1] = seed_byte.wrapping_mul(31).wrapping_add(7);
+        let payer = solana_ml_dsa_keypair::MlDsa44Keypair::from_seed(&seed);
+        let recipient = Pubkey::new_from_array([seed_byte.wrapping_add(100); 32]);
+        let blockhash = Hash::new_from_array([0x42; 32]);
+        let instruction = solana_system_interface::instruction::transfer(
+            &payer.address(),
+            &recipient,
+            1_000_000 + u64::from(seed_byte),
+        );
+        let message = solana_message::v1::Message::try_compile_with_config(
+            &payer.address(),
+            &[instruction],
+            blockhash,
+            solana_message::v1::TransactionConfig::empty()
+                .with_compute_unit_limit(10_000)
+                .with_loaded_accounts_data_size_limit(64 * 1024),
+        )
+        .unwrap();
+        let tx = VersionedTransaction::try_new_typed(VersionedMessage::V2(message), &[&payer])
+            .unwrap();
+        let meta = TransactionStatusMeta {
+            status: Ok(()),
+            fee: 5_000,
+            pre_balances: vec![10_000_000, 0, 1],
+            post_balances: vec![8_995_000 - u64::from(seed_byte), 1_000_000 + u64::from(seed_byte), 1],
+            inner_instructions: Some(vec![]),
+            log_messages: Some(vec![
+                "Program 11111111111111111111111111111111 invoke [1]".to_string(),
+                "Program 11111111111111111111111111111111 success".to_string(),
+            ]),
+            pre_token_balances: Some(vec![]),
+            post_token_balances: Some(vec![]),
+            rewards: Some(vec![]),
+            loaded_addresses: LoadedAddresses::default(),
+            return_data: None,
+            compute_units_consumed: Some(150),
+            cost_units: Some(4_200),
+            loaded_accounts_data_size: Some(256),
+        };
+        TransactionWithStatusMeta::Complete(VersionedTransactionWithStatusMeta {
+            transaction: tx,
+            meta,
+        })
+    }
+
+    #[test]
+    fn test_encode_v2_mldsa44_include_signatures() {
+        let tx_with_meta = build_mldsa44_v2_tx_with_meta(1);
+        let expected_tx_id = encode_transaction_id(&tx_with_meta.transaction_signature());
+
+        for encoding in [
+            UiTransactionEncoding::Json,
+            UiTransactionEncoding::JsonParsed,
+        ] {
+            let with_sigs = tx_with_meta
+                .clone()
+                .encode_with_options(encoding, Some(2), false, true)
+                .unwrap();
+            let without_sigs = tx_with_meta
+                .clone()
+                .encode_with_options(encoding, Some(2), false, false)
+                .unwrap();
+
+            assert_eq!(with_sigs.transaction_id.as_deref(), Some(expected_tx_id.as_str()));
+            assert_eq!(without_sigs.transaction_id, with_sigs.transaction_id);
+            assert_eq!(without_sigs.version, Some(TransactionVersion::Number(2)));
+            assert_eq!(without_sigs.meta, with_sigs.meta);
+
+            let (EncodedTransaction::Json(ui_with), EncodedTransaction::Json(ui_without)) =
+                (&with_sigs.transaction, &without_sigs.transaction)
+            else {
+                panic!("expected JSON transaction");
+            };
+            assert_eq!(ui_with.signatures.len(), 1);
+            assert!(matches!(
+                ui_with.signatures[0],
+                UiSignature::MlDsa44 { .. }
+            ));
+            assert!(ui_without.signatures.is_empty());
+            assert_eq!(ui_without.message, ui_with.message);
+        }
+
+        // Verify ConfirmedBlock::encode_with_options across non-Full modes stays unaffected
+        let block = ConfirmedBlock {
+            previous_blockhash: Hash::new_from_array([1; 32]).to_string(),
+            blockhash: Hash::new_from_array([2; 32]).to_string(),
+            parent_slot: 99,
+            transactions: vec![tx_with_meta],
+            rewards: vec![],
+            num_partitions: None,
+            block_time: Some(1_700_000_000),
+            block_height: Some(100),
+        };
+
+        let accounts_block = block
+            .clone()
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Accounts,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                    include_signatures: false,
+                },
+            )
+            .unwrap();
+        let EncodedTransaction::Accounts(accounts_tx) =
+            &accounts_block.transactions.unwrap()[0].transaction
+        else {
+            panic!("expected Accounts transaction");
+        };
+        assert_eq!(accounts_tx.signatures.len(), 1);
+
+        let sigs_block = block
+            .clone()
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Signatures,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                    include_signatures: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(sigs_block.signatures.unwrap().len(), 1);
+
+        let none_block = block
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::None,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                    include_signatures: false,
+                },
+            )
+            .unwrap();
+        assert!(none_block.transactions.is_none());
+        assert!(none_block.signatures.is_none());
+    }
+
+    #[test]
+    fn test_block_include_signatures_45_mldsa44_payload_size() {
+        use std::io::Write;
+
+        let txs: Vec<TransactionWithStatusMeta> =
+            (0u8..45u8).map(build_mldsa44_v2_tx_with_meta).collect();
+        let block = ConfirmedBlock {
+            previous_blockhash: Hash::new_from_array([0x11; 32]).to_string(),
+            blockhash: Hash::new_from_array([0x22; 32]).to_string(),
+            parent_slot: 1_234_567,
+            transactions: txs,
+            rewards: vec![],
+            num_partitions: None,
+            block_time: Some(1_766_145_600),
+            block_height: Some(1_234_500),
+        };
+
+        let full_with_sigs = block
+            .clone()
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Full,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                    include_signatures: true,
+                },
+            )
+            .unwrap();
+        let full_without_sigs = block
+            .encode_with_options(
+                UiTransactionEncoding::Json,
+                BlockEncodingOptions {
+                    transaction_details: TransactionDetails::Full,
+                    show_rewards: false,
+                    max_supported_transaction_version: Some(2),
+                    include_signatures: false,
+                },
+            )
+            .unwrap();
+
+        let json_with = serde_json::to_vec(&full_with_sigs).unwrap();
+        let json_without = serde_json::to_vec(&full_without_sigs).unwrap();
+
+        let gzip = |data: &[u8]| -> usize {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap().len()
+        };
+        let gz_with = gzip(&json_with);
+        let gz_without = gzip(&json_without);
+
+        let raw_reduction_pct = (1.0 - (json_without.len() as f64 / json_with.len() as f64)) * 100.0;
+        let gz_reduction_pct = (1.0 - (gz_without as f64 / gz_with as f64)) * 100.0;
+
+        eprintln!(
+            "BENCH_45_MLDSA44: raw_with={} raw_without={} raw_reduction={:.2}% gz_with={} gz_without={} gz_reduction={:.2}%",
+            json_with.len(),
+            json_without.len(),
+            raw_reduction_pct,
+            gz_with,
+            gz_without,
+            gz_reduction_pct,
+        );
+
+        assert!(raw_reduction_pct > 85.0, "expected >85% raw JSON reduction, got {raw_reduction_pct:.2}%");
+        assert!(gz_reduction_pct > 95.0, "expected >95% gzip reduction, got {gz_reduction_pct:.2}%");
     }
 }

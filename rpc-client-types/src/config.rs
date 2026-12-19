@@ -273,6 +273,8 @@ pub struct RpcBlockConfig {
     #[serde(flatten)]
     pub commitment: Option<CommitmentConfig>,
     pub max_supported_transaction_version: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_signatures: Option<bool>,
 }
 
 impl EncodingConfig for RpcBlockConfig {
@@ -361,7 +363,7 @@ pub struct RpcVatActiveSetRankMapConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::RpcTransactionLogsFilter;
+    use super::{RpcBlockConfig, RpcTransactionLogsFilter};
 
     #[test]
     fn test_removed_all_with_votes_filter() {
@@ -369,5 +371,31 @@ mod tests {
         let filter: RpcTransactionLogsFilter = serde_json::from_str(r#""all""#).unwrap();
         assert_eq!(filter, RpcTransactionLogsFilter::All);
         assert_eq!(serde_json::to_string(&filter).unwrap(), r#""all""#);
+    }
+
+    #[test]
+    fn test_rpc_block_config_include_signatures_serde() {
+        // Omitted field deserializes as None (defaults to true at encoding time)
+        let omitted: RpcBlockConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.include_signatures, None);
+        let serialized_default = serde_json::to_value(omitted).unwrap();
+        assert!(serialized_default.get("includeSignatures").is_none());
+
+        // Explicit true
+        let explicit_true: RpcBlockConfig =
+            serde_json::from_str(r#"{"includeSignatures":true}"#).unwrap();
+        assert_eq!(explicit_true.include_signatures, Some(true));
+        let serialized_true = serde_json::to_value(explicit_true).unwrap();
+        assert_eq!(serialized_true["includeSignatures"], serde_json::json!(true));
+
+        // Explicit false
+        let explicit_false: RpcBlockConfig =
+            serde_json::from_str(r#"{"includeSignatures":false}"#).unwrap();
+        assert_eq!(explicit_false.include_signatures, Some(false));
+        let serialized_false = serde_json::to_value(explicit_false).unwrap();
+        assert_eq!(
+            serialized_false["includeSignatures"],
+            serde_json::json!(false)
+        );
     }
 }
