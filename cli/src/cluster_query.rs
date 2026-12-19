@@ -583,17 +583,15 @@ pub fn parse_transaction_history(
 
     let before = match matches.value_of("before") {
         Some(signature) => Some(
-            signature
-                .parse()
-                .map_err(|err| CliError::BadParameter(format!("Invalid signature: {err}")))?,
+            solana_transaction::txid::parse_index_key(signature)
+                .ok_or_else(|| CliError::BadParameter("Invalid signature".to_string()))?,
         ),
         None => None,
     };
     let until = match matches.value_of("until") {
         Some(signature) => Some(
-            signature
-                .parse()
-                .map_err(|err| CliError::BadParameter(format!("Invalid signature: {err}")))?,
+            solana_transaction::txid::parse_index_key(signature)
+                .ok_or_else(|| CliError::BadParameter("Invalid signature".to_string()))?,
         ),
         None => None,
     };
