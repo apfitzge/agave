@@ -3806,10 +3806,19 @@ pub mod rpc_full {
         ) -> Result<RpcResponse<Option<u64>>> {
             debug!("get_fee_for_message rpc request received");
             let message_wire = decode_wire(data, TransactionBinaryEncoding::Base64)?;
+            let size = message_wire.len();
             let message_view = SanitizedMessageView::try_new_sanitized(message_wire)
                 .map_err(|_| Error::invalid_params("invalid transaction message"))?;
 
             let bank = &*meta.get_bank_with_config(config.unwrap_or_default())?;
+            let max_size = bank
+                .max_transaction_size(message_view.version())
+                .map_err(|err| Error::invalid_params(format!("invalid transaction: {err}")))?;
+            if size > max_size {
+                return Err(Error::invalid_params(format!(
+                    "decoded data too large: {size} bytes (max: {max_size} bytes)"
+                )));
+            }
             let fee = bank.get_fee_for_message_view(&message_view);
             Ok(new_response(bank, fee))
         }
@@ -10002,6 +10011,135 @@ pub mod tests {
             );
             let response: RpcResponse<u64> = parse_success_result(rpc.handle_request_sync(request));
             assert_eq!(response.value, TEST_SIGNATURE_FEE + PRIORITY_FEE);
+        }
+    }
+
+    #[test_case(false; "v2_inactive")]
+    #[test_case(true; "v2_active")]
+    fn test_get_fee_for_message_v2_feature_gate(enable_v2: bool) {
+        use solana_runtime::genesis_utils::deactivate_features;
+
+        let mut genesis = create_genesis_config(TEST_MINT_LAMPORTS);
+        if !enable_v2 {
+            deactivate_features(
+                &mut genesis.genesis_config,
+                &vec![agave_feature_set::enable_tx_v2::id()],
+            );
+        }
+        let rpc = RpcHandler::start_with_config_and_genesis(
+            JsonRpcConfig {
+                enable_rpc_transaction_history: true,
+                ..JsonRpcConfig::default()
+            },
+            genesis,
+        );
+        let bank = rpc.working_bank();
+        bank.set_sysvar_for_tests(&SlotHashes::default());
+        let recent_blockhash = bank.last_blockhash();
+        bank.freeze();
+
+        const PRIORITY_FEE: u64 = 42;
+        let v2_msg = VersionedMessage::V2(v1::Message::new(
+            MessageHeader {
+                num_required_signatures: 1,
+                ..MessageHeader::default()
+            },
+            v1::TransactionConfig {
+                priority_fee: Some(PRIORITY_FEE),
+                ..v1::TransactionConfig::empty()
+            },
+            recent_blockhash,
+            vec![Pubkey::new_unique()],
+            vec![],
+        ));
+        let request = create_test_request(
+            "getFeeForMessage",
+            Some(json!([
+                BASE64_STANDARD.encode(wincode::serialize(&v2_msg).unwrap())
+            ])),
+        );
+        if enable_v2 {
+            let response: RpcResponse<u64> = parse_success_result(rpc.handle_request_sync(request));
+            assert_eq!(response.value, TEST_SIGNATURE_FEE + PRIORITY_FEE);
+        } else {
+            let (code, message) = parse_failure_response(rpc.handle_request_sync(request));
+            assert_eq!(code, ErrorCode::InvalidParams.code());
+            assert_eq!(
+                message,
+                format!(
+                    "invalid transaction: {}",
+                    TransactionError::UnsupportedVersion
+                )
+            );
+        }
+    }
+
+    #[test_case(false; "size_limit_inactive")]
+    #[test_case(true; "size_limit_active")]
+    fn test_get_fee_for_message_applies_bank_v1_size_limit(increase_limit: bool) {
+        use {
+            solana_message::compiled_instruction::CompiledInstruction,
+            solana_runtime::genesis_utils::deactivate_features,
+            solana_runtime_transaction::transaction_limits::MAX_V1_TRANSACTION_SIZE,
+        };
+
+        let mut genesis = create_genesis_config(TEST_MINT_LAMPORTS);
+        if !increase_limit {
+            deactivate_features(
+                &mut genesis.genesis_config,
+                &vec![agave_feature_set::increase_tx_v1_size_limit::id()],
+            );
+        }
+        let rpc = RpcHandler::start_with_config_and_genesis(
+            JsonRpcConfig {
+                enable_rpc_transaction_history: true,
+                ..JsonRpcConfig::default()
+            },
+            genesis,
+        );
+        let bank = rpc.working_bank();
+        bank.set_sysvar_for_tests(&SlotHashes::default());
+        let recent_blockhash = bank.last_blockhash();
+        bank.freeze();
+
+        for version in [VersionedMessage::V1, VersionedMessage::V2] {
+            let message = version(v1::Message::new(
+                MessageHeader {
+                    num_required_signatures: 1,
+                    num_readonly_unsigned_accounts: 1,
+                    ..MessageHeader::default()
+                },
+                v1::TransactionConfig::empty(),
+                recent_blockhash,
+                vec![Pubkey::new_unique(), Pubkey::new_unique()],
+                vec![CompiledInstruction::new_from_raw_parts(
+                    1,
+                    vec![0u8; MAX_V1_TRANSACTION_SIZE],
+                    vec![],
+                )],
+            ));
+            let wire = wincode::serialize(&message).unwrap();
+            let size = wire.len();
+            assert!(size > MAX_V1_TRANSACTION_SIZE);
+
+            let request = create_test_request(
+                "getFeeForMessage",
+                Some(json!([BASE64_STANDARD.encode(&wire)])),
+            );
+            if increase_limit {
+                let response: RpcResponse<u64> =
+                    parse_success_result(rpc.handle_request_sync(request));
+                assert_eq!(response.value, TEST_SIGNATURE_FEE);
+            } else {
+                let (code, err_message) = parse_failure_response(rpc.handle_request_sync(request));
+                assert_eq!(code, ErrorCode::InvalidParams.code());
+                assert_eq!(
+                    err_message,
+                    format!(
+                        "decoded data too large: {size} bytes (max: {MAX_V1_TRANSACTION_SIZE} bytes)"
+                    )
+                );
+            }
         }
     }
 
