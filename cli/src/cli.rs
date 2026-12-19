@@ -833,11 +833,13 @@ pub fn parse_command(
         }),
         ("airdrop", Some(matches)) => parse_airdrop(matches, default_signer, wallet_manager),
         ("balance", Some(matches)) => parse_balance(matches, default_signer, wallet_manager),
-        ("confirm", Some(matches)) => match matches.value_of("signature").unwrap().parse() {
-            Ok(signature) => Ok(CliCommandInfo::without_signers(CliCommand::Confirm(
+        ("confirm", Some(matches)) => match solana_transaction::txid::parse_index_key(
+            matches.value_of("signature").unwrap(),
+        ) {
+            Some(signature) => Ok(CliCommandInfo::without_signers(CliCommand::Confirm(
                 signature,
             ))),
-            _ => Err(CliError::BadParameter("Invalid signature".to_string())),
+            None => Err(CliError::BadParameter("Invalid signature".to_string())),
         },
         ("create-address-with-seed", Some(matches)) => {
             parse_create_address_with_seed(matches, default_signer, wallet_manager)
@@ -2172,10 +2174,51 @@ mod tests {
             parse_command(&test_confirm, &default_signer, &mut None).unwrap(),
             CliCommandInfo::without_signers(CliCommand::Confirm(signature))
         );
+        let v2_txid_hex = "ab".repeat(32);
+        let expected_v2_index_key =
+            solana_transaction::txid::parse_index_key(&v2_txid_hex).unwrap();
+        let test_confirm_v2 = test_commands
+            .clone()
+            .get_matches_from(vec!["test", "confirm", &v2_txid_hex]);
+        assert_eq!(
+            parse_command(&test_confirm_v2, &default_signer, &mut None).unwrap(),
+            CliCommandInfo::without_signers(CliCommand::Confirm(expected_v2_index_key))
+        );
         let test_bad_signature = test_commands
             .clone()
             .get_matches_from(vec!["test", "confirm", "deadbeef"]);
         assert!(parse_command(&test_bad_signature, &default_signer, &mut None).is_err());
+
+        // Test TransactionHistory Subcommand with hex V2 transaction IDs
+        let history_pubkey = solana_pubkey::new_rand();
+        let history_pubkey_str = history_pubkey.to_string();
+        let test_tx_history = test_commands.clone().get_matches_from(vec![
+            "test",
+            "transaction-history",
+            &history_pubkey_str,
+            "--before",
+            &v2_txid_hex,
+            "--until",
+            &signature_string,
+        ]);
+        assert_eq!(
+            parse_command(&test_tx_history, &default_signer, &mut None).unwrap(),
+            CliCommandInfo::without_signers(CliCommand::TransactionHistory {
+                address: history_pubkey,
+                before: Some(expected_v2_index_key),
+                until: Some(signature),
+                limit: 1000,
+                show_transactions: false,
+            })
+        );
+        let test_tx_history_bad = test_commands.clone().get_matches_from(vec![
+            "test",
+            "transaction-history",
+            &history_pubkey_str,
+            "--before",
+            "deadbeef",
+        ]);
+        assert!(parse_command(&test_tx_history_bad, &default_signer, &mut None).is_err());
 
         // Test CreateAddressWithSeed
         let from_pubkey = solana_pubkey::new_rand();
