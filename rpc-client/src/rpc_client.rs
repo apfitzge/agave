@@ -2306,6 +2306,7 @@ impl RpcClient {
     ///     rewards: Some(true),
     ///     commitment: None,
     ///     max_supported_transaction_version: Some(0),
+    ///     include_signatures: None,
     /// };
     /// let block = rpc_client.get_block_with_config(
     ///     slot,

@@ -59,6 +59,8 @@ wincode = { workspace = true }
 [dev-dependencies]
 bencher = { workspace = true }
 bytemuck = { workspace = true }
+flate2 = { workspace = true }
+solana-ml-dsa-keypair = { workspace = true }
 solana-pubkey = { workspace = true, features = ["rand"] }
 solana-transaction-status = { path = ".", features = ["agave-unstable-api"] }
 spl-token-confidential-transfer-proof-extraction = { workspace = true }

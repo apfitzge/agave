@@ -405,6 +405,7 @@ fn filter_block_result_txs(
                 transaction_details: params.transaction_details,
                 show_rewards: params.show_rewards,
                 max_supported_transaction_version: params.max_supported_transaction_version,
+                include_signatures: true,
             },
         )
         .map_err(|err| match err {
@@ -2313,6 +2314,7 @@ pub(crate) mod tests {
                     transaction_details: params.transaction_details,
                     show_rewards: false,
                     max_supported_transaction_version: None,
+                    include_signatures: true,
                 },
             )
             .unwrap();
@@ -2443,6 +2445,7 @@ pub(crate) mod tests {
                     transaction_details: params.transaction_details,
                     show_rewards: false,
                     max_supported_transaction_version: None,
+                    include_signatures: true,
                 },
             )
             .unwrap();
@@ -2568,6 +2571,7 @@ pub(crate) mod tests {
                     transaction_details: params.transaction_details,
                     show_rewards: false,
                     max_supported_transaction_version: None,
+                    include_signatures: true,
                 },
             )
             .unwrap();
