@@ -464,7 +464,10 @@ impl PubsubClient {
         signature: &Signature,
         config: Option<RpcSignatureSubscribeConfig>,
     ) -> SubscribeResult<'_, RpcResponse<RpcSignatureResult>> {
-        let params = json!([signature.to_string(), config]);
+        let params = json!([
+            solana_transaction::txid::display_index_key(signature),
+            config
+        ]);
         self.subscribe("signature", params).await
     }
 
@@ -681,5 +684,51 @@ impl PubsubClient {
 
 #[cfg(test)]
 mod tests {
-    // see client-test/test/client.rs
+    use {
+        super::*,
+        futures_util::{SinkExt, StreamExt},
+        solana_hash::Hash,
+        solana_transaction::txid,
+        tokio::net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn test_signature_subscribe_formats_v2_index_key_as_hex_and_signature_as_base58() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut received = Vec::new();
+            for sub_id in 1u64..=2 {
+                let msg = ws.next().await.unwrap().unwrap();
+                let req: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                let id = req["id"].as_u64().unwrap();
+                received.push(req);
+                let resp = json!({ "jsonrpc": "2.0", "result": sub_id, "id": id });
+                ws.send(tungstenite::Message::Text(resp.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            received
+        });
+
+        let client = PubsubClient::new(&format!("ws://{addr}")).await.unwrap();
+        let tx_hash = Hash::new_unique();
+        let v2_key = txid::index_key(&tx_hash);
+        let ed25519_sig = Signature::from([5u8; 64]);
+
+        let (_s1, _u1) = client.signature_subscribe(&v2_key, None).await.unwrap();
+        let (_s2, _u2) = client
+            .signature_subscribe(&ed25519_sig, None)
+            .await
+            .unwrap();
+
+        let received = server.await.unwrap();
+        assert_eq!(received[0]["method"], json!("signatureSubscribe"));
+        assert_eq!(received[0]["params"][0], json!(txid::to_hex(&tx_hash)));
+        assert_eq!(received[1]["method"], json!("signatureSubscribe"));
+        assert_eq!(received[1]["params"][0], json!(ed25519_sig.to_string()));
+    }
 }
