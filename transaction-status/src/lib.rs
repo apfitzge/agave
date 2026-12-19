@@ -14,7 +14,7 @@ pub use {
         UiInstruction, UiLoadedAddresses, UiMessage, UiParsedInstruction, UiParsedMessage,
         UiPartiallyDecodedInstruction, UiRawMessage, UiReturnDataEncoding, UiSignature,
         UiTransaction, UiTransactionEncoding, UiTransactionReturnData, UiTransactionStatusMeta,
-        UiTransactionTokenBalance, encode_transaction_id, option_serializer,
+        UiTransactionTokenBalance, decode_transaction_id, encode_transaction_id, option_serializer,
     },
 };
 use {
