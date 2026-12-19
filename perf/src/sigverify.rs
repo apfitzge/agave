@@ -2,7 +2,10 @@
 //! By default, signatures are verified in parallel using all available CPU
 //! cores.
 use {
-    crate::packet::{BytesPacket, PacketBatch},
+    crate::{
+        mldsa_cache::verify_typed_signature,
+        packet::{BytesPacket, PacketBatch},
+    },
     agave_transaction_view::{
         transaction_version::TransactionVersion,
         transaction_view::{SanitizedTransactionView, TransactionView},
@@ -65,7 +68,7 @@ fn verify_signatures<'a>(
     signatures.len() == signers.len()
         && signatures
             .zip(signers)
-            .all(|(signature, signer)| signature.verify(signer, message))
+            .all(|(signature, signer)| verify_typed_signature(signature, signer, message))
 }
 
 pub fn count_packets_in_batches(batches: &[PacketBatch]) -> usize {
