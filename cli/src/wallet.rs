@@ -860,6 +860,7 @@ pub async fn process_confirm(
                                 commitment: Some(CommitmentConfig::confirmed()),
                                 max_supported_transaction_version: Some(2),
                                 min_context_slot: None,
+                                omit_signatures: None,
                             },
                         )
                         .await

@@ -2627,6 +2627,7 @@ impl RpcClient {
     ///     rewards: Some(true),
     ///     commitment: None,
     ///     max_supported_transaction_version: Some(0),
+    ///     omit_signatures: None,
     /// };
     /// let block = rpc_client.get_block_with_config(
     ///     slot,
@@ -3072,6 +3073,7 @@ impl RpcClient {
     ///     commitment: Some(CommitmentConfig::confirmed()),
     ///     max_supported_transaction_version: Some(0),
     ///     min_context_slot: None,
+    ///     omit_signatures: None,
     /// };
     /// let transaction = rpc_client.get_transaction_with_config(
     ///     &signature,

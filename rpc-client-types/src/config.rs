@@ -273,6 +273,8 @@ pub struct RpcBlockConfig {
     #[serde(flatten)]
     pub commitment: Option<CommitmentConfig>,
     pub max_supported_transaction_version: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_signatures: Option<bool>,
 }
 
 impl EncodingConfig for RpcBlockConfig {
@@ -315,6 +317,8 @@ pub struct RpcTransactionConfig {
     pub commitment: Option<CommitmentConfig>,
     pub max_supported_transaction_version: Option<u8>,
     pub min_context_slot: Option<Slot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omit_signatures: Option<bool>,
 }
 
 impl EncodingConfig for RpcTransactionConfig {
@@ -361,7 +365,7 @@ pub struct RpcVatActiveSetRankMapConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::RpcTransactionLogsFilter;
+    use super::{RpcBlockConfig, RpcTransactionConfig, RpcTransactionLogsFilter};
 
     #[test]
     fn test_removed_all_with_votes_filter() {
@@ -369,5 +373,45 @@ mod tests {
         let filter: RpcTransactionLogsFilter = serde_json::from_str(r#""all""#).unwrap();
         assert_eq!(filter, RpcTransactionLogsFilter::All);
         assert_eq!(serde_json::to_string(&filter).unwrap(), r#""all""#);
+    }
+
+    #[test]
+    fn test_rpc_block_config_omit_signatures_serde() {
+        let omitted: RpcBlockConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.omit_signatures, None);
+        let serialized_default = serde_json::to_value(omitted).unwrap();
+        assert!(serialized_default.get("omitSignatures").is_none());
+
+        let explicit_true: RpcBlockConfig =
+            serde_json::from_str(r#"{"omitSignatures":true}"#).unwrap();
+        assert_eq!(explicit_true.omit_signatures, Some(true));
+        let serialized_true = serde_json::to_value(explicit_true).unwrap();
+        assert_eq!(serialized_true["omitSignatures"], serde_json::json!(true));
+
+        let explicit_false: RpcBlockConfig =
+            serde_json::from_str(r#"{"omitSignatures":false}"#).unwrap();
+        assert_eq!(explicit_false.omit_signatures, Some(false));
+        let serialized_false = serde_json::to_value(explicit_false).unwrap();
+        assert_eq!(serialized_false["omitSignatures"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn test_rpc_transaction_config_omit_signatures_serde() {
+        let omitted: RpcTransactionConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.omit_signatures, None);
+        let serialized_default = serde_json::to_value(omitted).unwrap();
+        assert!(serialized_default.get("omitSignatures").is_none());
+
+        let explicit_true: RpcTransactionConfig =
+            serde_json::from_str(r#"{"omitSignatures":true}"#).unwrap();
+        assert_eq!(explicit_true.omit_signatures, Some(true));
+        let serialized_true = serde_json::to_value(explicit_true).unwrap();
+        assert_eq!(serialized_true["omitSignatures"], serde_json::json!(true));
+
+        let explicit_false: RpcTransactionConfig =
+            serde_json::from_str(r#"{"omitSignatures":false}"#).unwrap();
+        assert_eq!(explicit_false.omit_signatures, Some(false));
+        let serialized_false = serde_json::to_value(explicit_false).unwrap();
+        assert_eq!(serialized_false["omitSignatures"], serde_json::json!(false));
     }
 }
