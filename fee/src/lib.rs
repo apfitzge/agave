@@ -64,9 +64,16 @@ pub fn calculate_fee_details(
 
 /// Calculate fee details for a statically loaded transaction, applying byte-weighted
 /// PQ signature witness pricing when `fee_features.enable_pq_witness_byte_pricing` is active.
-/// Uses the stateless SIMD-0781 Section 4.1 parity baseline when slot witness utilization
-/// is not supplied; see `calculate_fee_details_for_tx_with_utilization` for the
-/// recommended Section 4.2 Congestion-Aware Convex Witness Market.
+///
+/// Implements the stateless SIMD-0781 Section 4.1 parity baseline when slot witness
+/// utilization is not supplied; see `calculate_fee_details_for_tx_with_utilization` for the
+/// staged Section 4.2 Congestion-Aware Convex Witness Market helper.
+///
+/// Staging note: `Bank` currently invokes the message-only `calculate_fee_details` path and
+/// exposes `FeeFeatures::enable_pq_witness_byte_pricing`. Live `Bank` fee-deduction wiring
+/// (passing transaction witness bytes and deterministic parent-slot utilization from
+/// `CostTracker` / `Bank` without introducing mid-slot parallel-execution non-determinism)
+/// is intentionally staged for a follow-up consensus PR.
 pub fn calculate_fee_details_for_tx(
     transaction: &(impl SVMStaticTransaction + SVMStaticMessage),
     lamports_per_signature: u64,
@@ -84,9 +91,12 @@ pub fn calculate_fee_details_for_tx(
     FeeDetails::new(base_sig_fee.saturating_add(witness_fee), prioritization_fee)
 }
 
-/// Calculate fee details for a statically loaded transaction using the SIMD-0781 Section 4.2
-/// Congestion-Aware Convex Witness Market (`50 lamports/B` base above 65 B, `U_target = 50%`,
-/// `k = 20`, `21x` cap) when `fee_features.enable_pq_witness_byte_pricing` is active.
+/// Staged SIMD-0781 Section 4.2 Congestion-Aware Convex Witness Market helper
+/// (`50 lamports/B` base above 65 B, `U_target = 50%`, `k = 20`, `21x` cap) when
+/// `fee_features.enable_pq_witness_byte_pricing` is active.
+///
+/// Not yet called on the live `Bank` execution path; ready for deterministic parent-slot
+/// witness-utilization wiring via `CostTracker` / `Bank` in a follow-up consensus PR.
 pub fn calculate_fee_details_for_tx_with_utilization(
     transaction: &(impl SVMStaticTransaction + SVMStaticMessage),
     lamports_per_signature: u64,
