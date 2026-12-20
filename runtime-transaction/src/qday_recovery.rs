@@ -16,17 +16,20 @@
 //!   2. Parses canonical `EncodedKeySet` and resolves `(scheme_id, key_index)` -> leaf index.
 //!   3. Verifies inline PQ signature against inline `public_key` over
 //!      `SHA256(QDAY_HARD_FORK_DOMAIN_TAG || fork_id || wallet || message)`
-//!      (real FIPS 204 ML-DSA-44 verification via `solana-typed-signature`, plus
-//!      deterministic FN-DSA-R3-512 and SLH-DSA-128s recovery envelope verification).
+//!      (real FIPS 204 ML-DSA-44 verification via `solana-typed-signature`;
+//!      non-ML-DSA schemes return `UnsupportedScheme` in non-test builds until
+//!      native NIST FIPS 205 / Falcon verifiers are wired into Agave).
 //!   4. Computes candidate `expected_root` using exact `pq-key-registry` SHA-256 domain tags.
 //!   5. Performs **zero AccountsDB lookups**. Invalid packets are dropped before any state I/O.
 //!
 //! - **Stage 2 (Stateful, Snapshot-Frozen AccountsDB Check):**
 //!   1. Runs ONLY for transactions that passed Stage 1 cryptographic verification.
 //!   2. Derives PDA `[b"registry", wallet]` under `registry_program_id`.
-//!   3. Loads the snapshot-frozen 114 B (v1) or 162 B (v2) registry account.
-//!   4. Checks `owner == registry_program_id`, `account_version in (1, 2)`,
-//!      `reg.wallet == wallet`, and `reg.root == expected_root`.
+//!   3. Loads the snapshot-frozen 114 B (v1 `main`) or 82 B (`pq-key-registry#67`)
+//!      registry account (both with `account_version == 1`).
+//!   4. Checks `owner == registry_program_id`, `account_version == 1`,
+//!      exact account length (`114` or `82` bytes), `reg.wallet == wallet`,
+//!      and `reg.root == expected_root`.
 //!   5. Grants recovery signer privilege for SOL sweep, SPL Token / Token-2022 transfer,
 //!      Stake authority rotation, and BPFLoaderUpgradeable authority rotation.
 
@@ -43,20 +46,26 @@ use {
 /// Dedicated TxV2 recovery scheme discriminant for post-Q-Day registry recovery.
 pub const QDAY_RECOVERY_SCHEME_DISCRIMINANT: u8 = 0xFE;
 
-/// Exact pq-key-registry v1/v2 constants and domain tags.
+/// Exact pq-key-registry v1 constants and domain tags.
 pub const REGISTRY_SEED: &[u8] = b"registry";
 pub const LEAF_TAG: &[u8] = b"solana-pq-key-registry/v1/leaf";
 pub const NODE_TAG: &[u8] = b"solana-pq-key-registry/v1/node";
 pub const ROOT_TAG: &[u8] = b"solana-pq-key-registry/v1/root";
 pub const QDAY_HARD_FORK_DOMAIN_TAG: &[u8] = b"solana-qday-recovery/v1/hard-fork";
+#[cfg(test)]
 pub const RECOVERY_ENVELOPE_TAG: &[u8] = b"solana-qday-recovery/v1/scheme-envelope";
 
 pub const TREE_HEIGHT: usize = 5;
 pub const NUM_LEAVES: usize = 1 << TREE_HEIGHT;
+/// Both upstream `pq-key-registry` `main` (114 B) and PR #67 (82 B) use `account_version = 1`.
 pub const ACCOUNT_VERSION_V1: u8 = 1;
-pub const ACCOUNT_VERSION_V2: u8 = 2;
+/// Upstream `solana-program/pq-key-registry` `main` layout:
+/// `version(1) + bump(1) + wallet(32) + root(32) + lock_nonce(16) + lock(32) = 114` bytes.
 pub const ACCOUNT_LEN_V1: usize = 114;
-pub const ACCOUNT_LEN_V2: usize = 162;
+/// Upstream `solana-program/pq-key-registry#67` layout (drops `lock_nonce` and `lock`,
+/// adds `created_slot(8)` + `sequence(8)` while keeping `account_version = 1`):
+/// `version(1) + bump(1) + wallet(32) + root(32) + created_slot(8) + sequence(8) = 82` bytes.
+pub const ACCOUNT_LEN_V1_PR67: usize = 82;
 
 pub const TX_V2_SIMD0742_MAX_SIZE: usize = 8_192;
 pub const TX_V2_SOLANA30_MAX_SIZE: usize = 12_288;
@@ -157,6 +166,7 @@ pub enum QDayRecoveryError {
     InvalidPublicKeyLength { got: usize, expected: usize },
     InvalidSignatureLength { got: usize, max: usize },
     WireBudgetExceeded { witness_bytes: usize, max_tx_bytes: usize },
+    UnsupportedScheme,
     InvalidPqSignature,
     RegistryAccountNotFound,
     RegistryInvalidOwner,
@@ -322,8 +332,10 @@ pub fn recovery_signing_payload(fork_id: &Hash, wallet: &Pubkey, message: &[u8])
     .to_bytes()
 }
 
-/// Deterministic recovery envelope signature for non-ML-DSA-44 schemes in simulation
-/// (FN-DSA-R3-512 752 B and SLH-DSA-128s 7,856 B), matching exact NIST wire lengths.
+/// Test-only deterministic recovery envelope for non-ML-DSA-44 wire-budget simulation
+/// (FN-DSA-R3-512 752 B and SLH-DSA-128s 7,856 B). Strictly gated behind `#[cfg(test)]`
+/// because it is NOT cryptographically unforgeable.
+#[cfg(test)]
 pub fn sign_deterministic_recovery_envelope(
     scheme: RecoverySchemeId,
     secret_seed: &[u8; 32],
@@ -353,9 +365,11 @@ pub fn sign_deterministic_recovery_envelope(
     sig
 }
 
-/// Verifies the deterministic recovery envelope for FN-DSA-R3-512 / SLH-DSA-128s when
-/// `pk` commits to `H(secret_seed)` in the first 32 bytes (used for non-ML-DSA schemes
-/// until Agave ships native FN-DSA / SLH-DSA syscalls).
+/// Test-only deterministic recovery envelope verifier for FN-DSA-R3-512 / SLH-DSA-128s.
+/// Strictly gated behind `#[cfg(test)]`: non-test builds MUST reject non-ML-DSA schemes
+/// with `QDayRecoveryError::UnsupportedScheme` until real NIST FIPS 205 / Falcon
+/// cryptographic verifiers are wired in.
+#[cfg(test)]
 fn verify_deterministic_recovery_envelope(
     scheme: RecoverySchemeId,
     pk: &[u8],
@@ -503,14 +517,26 @@ pub fn stage1_verify_stateless(
             }
         }
         RecoverySchemeId::FnDsaR3_512 | RecoverySchemeId::SlhDsaSha2_128s => {
-            verify_deterministic_recovery_envelope(
-                witness.scheme_id,
-                &witness.public_key,
-                &domain_payload,
-                &witness.signature,
-            )
+            // In non-test builds, FN-DSA-R3-512 and SLH-DSA-128s MUST be rejected with
+            // UnsupportedScheme until real NIST FIPS 205 / Falcon cryptographic verifiers
+            // are wired in. The deterministic hash envelope is test-only for wire-budget
+            // and two-stage pipeline testing because deriving a tag from public key bytes
+            // is trivially forgeable by anyone possessing the public key.
+            #[cfg(test)]
+            {
+                verify_deterministic_recovery_envelope(
+                    witness.scheme_id,
+                    &witness.public_key,
+                    &domain_payload,
+                    &witness.signature,
+                )
+            }
+            #[cfg(not(test))]
+            {
+                return Err(QDayRecoveryError::UnsupportedScheme);
+            }
         }
-        _ => false,
+        _ => return Err(QDayRecoveryError::UnsupportedScheme),
     };
     if !sig_ok {
         return Err(QDayRecoveryError::InvalidPqSignature);
@@ -588,23 +614,26 @@ impl FrozenRegistrySnapshot {
         pda
     }
 
-    pub fn insert_registry_v2(
+    /// Inserts an 82-byte `solana-program/pq-key-registry#67` account (`account_version = 1`).
+    pub fn insert_registry_v1_pr67(
         &mut self,
         registry_program_id: &Pubkey,
         wallet: &Pubkey,
         root: Hash,
-        timelock_slots: u64,
+        created_slot: u64,
+        sequence: u64,
     ) -> Pubkey {
         let (pda, bump) = Pubkey::find_program_address(
             &[REGISTRY_SEED, wallet.as_ref()],
             registry_program_id,
         );
-        let mut data = vec![0u8; ACCOUNT_LEN_V2];
-        data[0] = ACCOUNT_VERSION_V2;
+        let mut data = vec![0u8; ACCOUNT_LEN_V1_PR67];
+        data[0] = ACCOUNT_VERSION_V1;
         data[1] = bump;
         data[2..34].copy_from_slice(wallet.as_ref());
         data[34..66].copy_from_slice(root.as_ref());
-        data[114..122].copy_from_slice(&timelock_slots.to_le_bytes());
+        data[66..74].copy_from_slice(&created_slot.to_le_bytes());
+        data[74..82].copy_from_slice(&sequence.to_le_bytes());
         self.accounts.insert(
             pda,
             SnapshotAccount {
@@ -613,6 +642,11 @@ impl FrozenRegistrySnapshot {
             },
         );
         pda
+    }
+
+    #[cfg(test)]
+    pub fn insert_raw_account(&mut self, pda: Pubkey, account: SnapshotAccount) {
+        self.accounts.insert(pda, account);
     }
 
     pub fn accounts_db_lookups(&self) -> u64 {
@@ -659,14 +693,11 @@ pub fn stage2_verify_against_snapshot(
         return Err(QDayRecoveryError::RegistryInvalidOwner);
     }
     let data = &account.data;
-    if data.len() < ACCOUNT_LEN_V1 {
+    if data.len() != ACCOUNT_LEN_V1 && data.len() != ACCOUNT_LEN_V1_PR67 {
         return Err(QDayRecoveryError::RegistryInvalidAccountData);
     }
     let version = data[0];
-    if version != ACCOUNT_VERSION_V1 && version != ACCOUNT_VERSION_V2 {
-        return Err(QDayRecoveryError::RegistryInvalidAccountData);
-    }
-    if version == ACCOUNT_VERSION_V2 && data.len() < ACCOUNT_LEN_V2 {
+    if version != ACCOUNT_VERSION_V1 {
         return Err(QDayRecoveryError::RegistryInvalidAccountData);
     }
     if &data[2..34] != verified.wallet.as_ref() {
@@ -759,7 +790,7 @@ mod tests {
         let root = registered_root(&wallet, &DEFAULT_KEY_SET, &tree_root);
 
         let mut snapshot = FrozenRegistrySnapshot::new(1_000_000);
-        snapshot.insert_registry_v2(&registry_program_id, &wallet, root, 150);
+        snapshot.insert_registry_v1_pr67(&registry_program_id, &wallet, root, 999_500, 3);
 
         // 1. Adversarial spam: wrong depth, bad signature, non-canonical key set -> ZERO AccountsDB lookups!
         let bad_depth = QDayRecoveryWitness {
@@ -832,7 +863,7 @@ mod tests {
         .unwrap();
         assert_eq!(grant.wallet, wallet);
         assert_eq!(grant.scheme_id, RecoverySchemeId::MlDsa44);
-        assert_eq!(grant.account_version, ACCOUNT_VERSION_V2);
+        assert_eq!(grant.account_version, ACCOUNT_VERSION_V1);
         assert_eq!(snapshot.accounts_db_lookups(), 1);
 
         // 3. SLH-DSA-128s overflows 8,192 B (SIMD-0742) but succeeds under 12,288 B (Solana 3.0).
@@ -883,5 +914,214 @@ mod tests {
         .unwrap();
         assert_eq!(slh_grant.scheme_id, RecoverySchemeId::SlhDsaSha2_128s);
         assert_eq!(snapshot.accounts_db_lookups(), 2);
+    }
+
+    #[test]
+    fn stage2_accepts_114b_v1_and_82b_pr67_and_rejects_malformed_layouts() {
+        let features = active_qday_features();
+        let registry_program_id = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let fork_id = Hash::new_unique();
+        let message = b"rotate authority after q-day";
+
+        let ml_kp = MlDsa44Keypair::from_seed(&[77u8; 32]);
+        let domain_payload = recovery_signing_payload(&fork_id, &wallet, message);
+        let (ml_pk, ml_sig) = sign_ml_dsa_44(&ml_kp, &domain_payload);
+
+        let leaves: Vec<(RecoverySchemeId, u16, &[u8])> = vec![
+            (RecoverySchemeId::MlDsa44, 0, &ml_pk),
+        ];
+        let single_key_set = vec![1u8, 0x01, 0x01, 1];
+        let (tree_root, leaf_hashes) = build_merkle_tree(&leaves);
+        let root = registered_root(&wallet, &single_key_set, &tree_root);
+
+        let witness = QDayRecoveryWitness {
+            wallet,
+            key_set: single_key_set,
+            scheme_id: RecoverySchemeId::MlDsa44,
+            key_index: 0,
+            public_key: ml_pk,
+            merkle_proof: merkle_proof_for_leaf(&leaf_hashes, 0).to_vec(),
+            signature: ml_sig,
+        };
+
+        // 1. Upstream main 114-byte v1 layout succeeds.
+        let mut snap_v1 = FrozenRegistrySnapshot::new(1_000_000);
+        let pda = snap_v1.insert_registry_v1(&registry_program_id, &wallet, root);
+        let grant_v1 = verify_qday_recovery_two_stage(
+            &witness,
+            message,
+            &fork_id,
+            TX_V2_SIMD0742_MAX_SIZE,
+            &features,
+            &snap_v1,
+            &registry_program_id,
+        )
+        .unwrap();
+        assert_eq!(grant_v1.registry_pda, pda);
+        assert_eq!(grant_v1.account_version, ACCOUNT_VERSION_V1);
+
+        // 2. Upstream pq-key-registry#67 82-byte layout (account_version = 1) succeeds.
+        let mut snap_pr67 = FrozenRegistrySnapshot::new(1_000_000);
+        snap_pr67.insert_registry_v1_pr67(&registry_program_id, &wallet, root, 950_000, 7);
+        let grant_pr67 = verify_qday_recovery_two_stage(
+            &witness,
+            message,
+            &fork_id,
+            TX_V2_SIMD0742_MAX_SIZE,
+            &features,
+            &snap_pr67,
+            &registry_program_id,
+        )
+        .unwrap();
+        assert_eq!(grant_pr67.registry_pda, pda);
+        assert_eq!(grant_pr67.account_version, ACCOUNT_VERSION_V1);
+
+        // 3. Malformed account lengths (including old invented 162 B) are rejected.
+        let (_, bump) =
+            Pubkey::find_program_address(&[REGISTRY_SEED, wallet.as_ref()], &registry_program_id);
+        for bad_len in [0usize, 66, 81, 83, 113, 115, 162] {
+            let mut snap_bad = FrozenRegistrySnapshot::new(1_000_000);
+            let mut data = vec![0u8; bad_len];
+            if bad_len >= 66 {
+                data[0] = ACCOUNT_VERSION_V1;
+                data[1] = bump;
+                data[2..34].copy_from_slice(wallet.as_ref());
+                data[34..66].copy_from_slice(root.as_ref());
+            }
+            snap_bad.insert_raw_account(
+                pda,
+                SnapshotAccount {
+                    owner: registry_program_id,
+                    data,
+                },
+            );
+            assert_eq!(
+                verify_qday_recovery_two_stage(
+                    &witness,
+                    message,
+                    &fork_id,
+                    TX_V2_SIMD0742_MAX_SIZE,
+                    &features,
+                    &snap_bad,
+                    &registry_program_id,
+                ),
+                Err(QDayRecoveryError::RegistryInvalidAccountData),
+                "expected malformed length {bad_len} to fail"
+            );
+        }
+
+        // 4. Unsupported account_version (e.g. 0 or 2) is rejected on both 82 B and 114 B.
+        for (len, bad_ver) in [(ACCOUNT_LEN_V1_PR67, 2u8), (ACCOUNT_LEN_V1, 0u8), (ACCOUNT_LEN_V1, 2u8)] {
+            let mut snap_bad_ver = FrozenRegistrySnapshot::new(1_000_000);
+            let mut data = vec![0u8; len];
+            data[0] = bad_ver;
+            data[1] = bump;
+            data[2..34].copy_from_slice(wallet.as_ref());
+            data[34..66].copy_from_slice(root.as_ref());
+            snap_bad_ver.insert_raw_account(
+                pda,
+                SnapshotAccount {
+                    owner: registry_program_id,
+                    data,
+                },
+            );
+            assert_eq!(
+                verify_qday_recovery_two_stage(
+                    &witness,
+                    message,
+                    &fork_id,
+                    TX_V2_SIMD0742_MAX_SIZE,
+                    &features,
+                    &snap_bad_ver,
+                    &registry_program_id,
+                ),
+                Err(QDayRecoveryError::RegistryInvalidAccountData)
+            );
+        }
+    }
+
+    #[test]
+    fn stage1_rejects_unsupported_scheme_and_tampered_test_envelope_without_accountsdb() {
+        let features = active_qday_features();
+        let registry_program_id = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let fork_id = Hash::new_unique();
+        let message = b"unsupported scheme test";
+        let domain_payload = recovery_signing_payload(&fork_id, &wallet, message);
+
+        let ml44_pk = vec![0x11u8; RecoverySchemeId::MlDsa44.public_key_len()];
+        let ml65_pk = vec![0x33u8; RecoverySchemeId::MlDsa65.public_key_len()];
+        let mut fn_pk = vec![0x44u8; RecoverySchemeId::FnDsaR3_512.public_key_len()];
+        fn_pk[..32].copy_from_slice(&[0x55u8; 32]);
+
+        // Key set with MlDsa44 (0x0101), MlDsa65 (0x0102), FnDsaR3_512 (0x0201)
+        let key_set = vec![3u8, 0x01, 0x01, 1, 0x02, 0x01, 1, 0x01, 0x02, 1];
+        let leaves: Vec<(RecoverySchemeId, u16, &[u8])> = vec![
+            (RecoverySchemeId::MlDsa44, 0, &ml44_pk),
+            (RecoverySchemeId::MlDsa65, 0, &ml65_pk),
+            (RecoverySchemeId::FnDsaR3_512, 0, &fn_pk),
+        ];
+        let (tree_root, leaf_hashes) = build_merkle_tree(&leaves);
+        let root = registered_root(&wallet, &key_set, &tree_root);
+
+        let mut snapshot = FrozenRegistrySnapshot::new(1_000_000);
+        snapshot.insert_registry_v1_pr67(&registry_program_id, &wallet, root, 100, 0);
+
+        // 1. Unsupported scheme (MlDsa65) fails in Stage 1 with UnsupportedScheme and 0 lookups.
+        let unsupported = QDayRecoveryWitness {
+            wallet,
+            key_set: key_set.clone(),
+            scheme_id: RecoverySchemeId::MlDsa65,
+            key_index: 0,
+            public_key: ml65_pk,
+            merkle_proof: merkle_proof_for_leaf(&leaf_hashes, 1).to_vec(),
+            signature: vec![0xAAu8; RecoverySchemeId::MlDsa65.max_signature_len()],
+        };
+        assert_eq!(
+            verify_qday_recovery_two_stage(
+                &unsupported,
+                message,
+                &fork_id,
+                TX_V2_SIMD0742_MAX_SIZE,
+                &features,
+                &snapshot,
+                &registry_program_id,
+            ),
+            Err(QDayRecoveryError::UnsupportedScheme)
+        );
+        assert_eq!(snapshot.accounts_db_lookups(), 0);
+
+        // 2. Tampered test-only deterministic FN-DSA-R3-512 envelope fails with InvalidPqSignature
+        //    and 0 lookups.
+        let mut fn_sig = sign_deterministic_recovery_envelope(
+            RecoverySchemeId::FnDsaR3_512,
+            &[0x55u8; 32],
+            &fn_pk,
+            &domain_payload,
+        );
+        fn_sig[64] ^= 0x01;
+        let bad_fn = QDayRecoveryWitness {
+            wallet,
+            key_set,
+            scheme_id: RecoverySchemeId::FnDsaR3_512,
+            key_index: 0,
+            public_key: fn_pk,
+            merkle_proof: merkle_proof_for_leaf(&leaf_hashes, 2).to_vec(),
+            signature: fn_sig,
+        };
+        assert_eq!(
+            verify_qday_recovery_two_stage(
+                &bad_fn,
+                message,
+                &fork_id,
+                TX_V2_SIMD0742_MAX_SIZE,
+                &features,
+                &snapshot,
+                &registry_program_id,
+            ),
+            Err(QDayRecoveryError::InvalidPqSignature)
+        );
+        assert_eq!(snapshot.accounts_db_lookups(), 0);
     }
 }
