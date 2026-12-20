@@ -18,6 +18,11 @@ pub const SECP256R1_VERIFY_COST: u64 = COMPUTE_UNIT_TO_US_RATIO * 160;
 pub const WRITE_LOCK_UNITS: u64 = COMPUTE_UNIT_TO_US_RATIO * 10;
 /// Number of data bytes per compute units
 pub const INSTRUCTION_DATA_BYTES_COST: u64 = 140 /*bytes per us*/ / COMPUTE_UNIT_TO_US_RATIO;
+/// Compute units charged per signature witness wire byte exceeding the 65-byte Ed25519 baseline
+/// when `enable_pq_witness_byte_pricing` is active.
+/// Calibrated at 4 CU/byte so ML-DSA-44 transactions cannot saturate DEFAULT_MAX_DATA_SHREDS_PER_SLOT
+/// (32,768 data shreds = 31.56 MB/slot) before hitting either the 60M or 100M CU block limit.
+pub const SIGNATURE_WITNESS_BYTE_COST: u64 = 4;
 
 /// Number of compute units that a block is allowed. A block's compute units are
 /// accumulated by Transactions added to it; A transaction's compute units are

@@ -8972,7 +8972,7 @@ fn calculate_test_fee(message: &impl SVMMessage, fee_structure: &FeeStructure) -
         message,
         fee_structure.lamports_per_signature,
         prioritization_fee,
-        FeeFeatures {},
+        FeeFeatures::default(),
     )
 }
 

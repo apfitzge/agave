@@ -66,6 +66,9 @@ impl<T> TransactionMeta for RuntimeTransaction<T> {
     fn instruction_data_len(&self) -> u16 {
         self.meta.instruction_data_len
     }
+    fn excess_signature_witness_bytes(&self) -> u64 {
+        self.meta.excess_signature_witness_bytes
+    }
 }
 
 impl<T> Deref for RuntimeTransaction<T> {

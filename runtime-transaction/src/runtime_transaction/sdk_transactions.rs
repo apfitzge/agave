@@ -9,7 +9,7 @@ use {
     },
     solana_message::{AddressLoader, TransactionSignatureDetails},
     solana_pubkey::Pubkey,
-    solana_svm_transaction::{instruction::SVMInstruction, svm_message::SVMMessage},
+    solana_svm_transaction::{instruction::SVMInstruction, svm_message::SVMMessage, svm_transaction::SVMStaticTransaction},
     solana_transaction::{
         sanitized::{MessageHash, SanitizedTransaction},
         versioned::{VersionedTransaction, sanitized::SanitizedVersionedTransaction},
@@ -66,6 +66,11 @@ impl RuntimeTransaction<SanitizedVersionedTransaction> {
                 sanitized_versioned_tx.get_message(),
             )?;
 
+        let excess_signature_witness_bytes =
+            crate::transaction_meta::compute_excess_signature_witness_bytes(
+                sanitized_versioned_tx.signatures_iter(),
+            );
+
         Ok(Self {
             transaction: sanitized_versioned_tx,
             meta: CachedTransactionMeta {
@@ -73,6 +78,7 @@ impl RuntimeTransaction<SanitizedVersionedTransaction> {
                 signature_details,
                 versioned_transaction_config,
                 instruction_data_len,
+                excess_signature_witness_bytes,
             },
         })
     }
@@ -175,6 +181,7 @@ impl RuntimeTransaction<SanitizedTransaction> {
                     )
                     .expect("failed to extract test transaction configuration"),
                 instruction_data_len: instruction_meta.instruction_data_len,
+                excess_signature_witness_bytes: 0,
             },
             transaction,
         }

@@ -109,7 +109,7 @@ impl CostModel {
         data_bytes_cost: u16,
         feature_set: &FeatureSet,
     ) -> TransactionCost {
-        let signature_cost = Self::get_signature_cost(transaction);
+        let signature_cost = Self::get_signature_cost(transaction, feature_set);
         let write_lock_cost = Self::get_write_lock_cost(num_write_locks);
 
         let allocated_accounts_data_size =
@@ -126,10 +126,13 @@ impl CostModel {
     }
 
     /// Returns signature details and the total signature cost
-    fn get_signature_cost(transaction: &impl TransactionMeta) -> u64 {
+    fn get_signature_cost(
+        transaction: &impl TransactionMeta,
+        feature_set: &FeatureSet,
+    ) -> u64 {
         let signatures_count_detail = transaction.signature_details();
 
-        signatures_count_detail
+        let base_cost = signatures_count_detail
             .num_transaction_signatures()
             .saturating_mul(SIGNATURE_COST)
             .saturating_add(
@@ -146,7 +149,17 @@ impl CostModel {
                 signatures_count_detail
                     .num_secp256r1_instruction_signatures()
                     .saturating_mul(SECP256R1_VERIFY_COST),
+            );
+
+        if feature_set.is_active(&agave_feature_set::enable_pq_witness_byte_pricing::id()) {
+            base_cost.saturating_add(
+                transaction
+                    .excess_signature_witness_bytes()
+                    .saturating_mul(SIGNATURE_WITNESS_BYTE_COST),
             )
+        } else {
+            base_cost
+        }
     }
 
     /// Returns the total write-lock cost.
@@ -619,9 +632,76 @@ mod tests {
         )
         .unwrap();
 
-        let v2_cost = cost(v2);
-        assert_eq!(v2_cost.signature_cost(), 2 * SIGNATURE_COST);
-        assert_eq!(v2_cost.sum(), cost(v1).sum());
+        let mut feature_set_off = FeatureSet::all_enabled();
+        feature_set_off.deactivate(&agave_feature_set::enable_pq_witness_byte_pricing::id());
+        let rt_v1 = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+            v1.clone(),
+            MessageHash::Compute,
+        )
+        .unwrap();
+        let rt_v2 = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+            v2.clone(),
+            MessageHash::Compute,
+        )
+        .unwrap();
+
+        // Feature OFF: backwards-compatible flat signature cost
+        let v2_cost_off = CostModel::calculate_cost(&rt_v2, &feature_set_off);
+        let v1_cost_off = CostModel::calculate_cost(&rt_v1, &feature_set_off);
+        assert_eq!(v2_cost_off.signature_cost(), 2 * SIGNATURE_COST);
+        assert_eq!(v2_cost_off.sum(), v1_cost_off.sum());
+
+        // Feature ON: excess ML-DSA-44 witness bytes (3,734 - 65 = 3,669 B) priced at 4 CU/byte
+        let v2_cost_on = CostModel::calculate_cost(&rt_v2, &feature_set);
+        let expected_witness_cu = 3_669 * SIGNATURE_WITNESS_BYTE_COST;
+        assert_eq!(
+            v2_cost_on.signature_cost(),
+            2 * SIGNATURE_COST + expected_witness_cu
+        );
+        assert_eq!(v2_cost_on.sum(), cost(v1).sum() + expected_witness_cu);
+    }
+
+    #[test]
+    fn test_pq_witness_byte_pricing_blocks_shred_starvation() {
+        let blockhash = Hash::new_unique();
+        let ml1 = solana_ml_dsa_keypair::MlDsa44Keypair::from_seed(&[11; 32]);
+        let ml2 = solana_ml_dsa_keypair::MlDsa44Keypair::from_seed(&[22; 32]);
+        let ix = solana_instruction::Instruction::new_with_bytes(
+            system_program::ID,
+            &[0u8; 4],
+            vec![
+                solana_instruction::AccountMeta::new(ml1.address(), true),
+                solana_instruction::AccountMeta::new_readonly(ml2.address(), true),
+            ],
+        );
+        let msg = v1::Message::try_compile_with_config(
+            &ml1.address(),
+            &[ix],
+            blockhash,
+            v1::TransactionConfig::empty()
+                .with_compute_unit_limit(150)
+                .with_loaded_accounts_data_size_limit(32 * 1024),
+        )
+        .unwrap();
+        let tx = VersionedTransaction::try_new_typed(
+            VersionedMessage::V2(msg),
+            &[&ml1, &ml2],
+        )
+        .unwrap();
+        let rt_tx = RuntimeTransaction::<SanitizedVersionedTransaction>::try_from(
+            tx,
+            MessageHash::Compute,
+        )
+        .unwrap();
+
+        let feature_set_on = FeatureSet::all_enabled();
+        let cost_on = CostModel::calculate_cost(&rt_tx, &feature_set_on);
+
+        // 4,138 2-signer ML-DSA-44 txs saturate 32,768 data shreds (31.56 MB).
+        // With witness byte pricing active, 4,138 txs must exceed both 60M and 100M CU block limits.
+        let total_cu_for_shred_cap = cost_on.sum().saturating_mul(4_138);
+        assert!(total_cu_for_shred_cap > MAX_BLOCK_UNITS_SIMD_0256);
+        assert!(total_cu_for_shred_cap > MAX_BLOCK_UNITS_SIMD_0286);
     }
 
     #[test]

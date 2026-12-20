@@ -40,6 +40,9 @@ pub trait TransactionMeta {
         feature_set: &FeatureSet,
     ) -> Result<TransactionConfiguration, TransactionError>;
     fn instruction_data_len(&self) -> u16;
+    fn excess_signature_witness_bytes(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]
@@ -49,6 +52,25 @@ pub(crate) struct CachedTransactionMeta {
     pub(crate) signature_details: TransactionSignatureDetails,
     pub(crate) versioned_transaction_config: VersionedTransactionConfiguration,
     pub(crate) instruction_data_len: u16,
+    pub(crate) excess_signature_witness_bytes: u64,
+}
+
+/// Baseline per-signature wire bytes for Ed25519 (65 B in TxV2: 1 B scheme + 64 B signature).
+pub const SIGNATURE_WITNESS_BASELINE_BYTES: u64 = 65;
+
+/// Sum of witness wire bytes exceeding the 65-byte Ed25519 baseline across all typed signatures.
+pub fn compute_excess_signature_witness_bytes<'a>(
+    signatures: impl Iterator<Item = solana_typed_signature::TypedSignature<'a>>,
+) -> u64 {
+    signatures
+        .map(|sig| {
+            let wire_len = 1usize
+                .saturating_add(usize::from(!sig.public_key().is_empty()))
+                .saturating_add(sig.public_key().len())
+                .saturating_add(sig.signature().len()) as u64;
+            wire_len.saturating_sub(SIGNATURE_WITNESS_BASELINE_BYTES)
+        })
+        .fold(0u64, u64::saturating_add)
 }
 
 #[cfg_attr(feature = "dev-context-only-utils", derive(Clone))]

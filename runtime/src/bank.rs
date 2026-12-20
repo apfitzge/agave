@@ -3522,7 +3522,11 @@ impl Bank {
 
     /// Convert Agave's active feature set into the fee crate's narrowed feature view.
     pub fn fee_features(&self) -> FeeFeatures {
-        FeeFeatures {}
+        FeeFeatures {
+            enable_pq_witness_byte_pricing: self
+                .feature_set
+                .is_active(&agave_feature_set::enable_pq_witness_byte_pricing::id()),
+        }
     }
 
     pub fn get_lamports_per_signature_for_blockhash(&self, hash: &Hash) -> Option<u64> {

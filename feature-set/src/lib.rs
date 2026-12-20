@@ -87,6 +87,7 @@ pub struct FeatureSnapshot {
     pub increase_tx_v1_account_lock_limit_128: bool,
     pub reject_unregistered_static_syscalls: bool,
     pub enable_tx_v2: bool,
+    pub enable_pq_witness_byte_pricing: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -201,6 +202,7 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
                 &reject_unregistered_static_syscalls::ID,
             ),
             enable_tx_v2: is_active(&enable_tx_v2::ID),
+            enable_pq_witness_byte_pricing: is_active(&enable_pq_witness_byte_pricing::ID),
         }
     }
 }
@@ -1700,6 +1702,11 @@ pub mod enable_tx_v2 {
     solana_pubkey::declare_id!("TxV2Dev111111111111111111111111111111111111");
 }
 
+pub mod enable_pq_witness_byte_pricing {
+    // Temporary development ID. Replace before cluster activation.
+    solana_pubkey::declare_id!("PqWtDev111111111111111111111111111111111111");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2858,6 +2865,10 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             enable_tx_v2::id(),
             "Enable V2 transactions with typed signatures",
         ),
+        (
+            enable_pq_witness_byte_pricing::id(),
+            "Price excess PQ signature witness bytes in cost model and transaction fees",
+        ),
         /*************** ADD NEW FEATURES HERE ***************/
         /***** ADD NEW FEATURE BOOL TO `FeatureSnapshot` *****/
     ]
@@ -2910,6 +2921,19 @@ mod test {
 
         features.deactivate(&enable_tx_v2::ID);
         assert!(!features.snapshot().enable_tx_v2);
+    }
+
+    #[test]
+    fn test_enable_pq_witness_byte_pricing() {
+        let mut features = FeatureSet::default();
+        assert!(features.inactive().contains(&enable_pq_witness_byte_pricing::ID));
+        assert!(!features.snapshot().enable_pq_witness_byte_pricing);
+
+        features.activate(&enable_pq_witness_byte_pricing::ID, 42);
+        assert!(features.snapshot().enable_pq_witness_byte_pricing);
+
+        features.deactivate(&enable_pq_witness_byte_pricing::ID);
+        assert!(!features.snapshot().enable_pq_witness_byte_pricing);
     }
 
     #[test]

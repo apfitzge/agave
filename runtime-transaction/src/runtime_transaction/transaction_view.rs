@@ -19,7 +19,7 @@ use {
         v1,
     },
     solana_pubkey::Pubkey,
-    solana_svm_transaction::svm_message::SVMMessage,
+    solana_svm_transaction::{svm_message::SVMMessage, svm_transaction::SVMStaticTransaction},
     solana_transaction::{
         sanitized::{MessageHash, SanitizedTransaction},
         versioned::VersionedTransaction,
@@ -88,6 +88,10 @@ where
         signature_details,
         versioned_transaction_config,
         instruction_data_len,
+        excess_signature_witness_bytes:
+            crate::transaction_meta::compute_excess_signature_witness_bytes(
+                transaction.signatures_iter(),
+            ),
     })
 }
 
