@@ -33,6 +33,10 @@ impl Bank {
         tx: &impl StaticTransactionWithMeta,
     ) -> TransactionResult<()> {
         let features = self.feature_set.snapshot();
+        if features.qday_disable_ed25519 && tx.version() != TransactionVersion::Number(2) {
+            // Legacy, v0, and v1 transactions are Ed25519-only; hard-reject after Q-Day cutover.
+            return Err(TransactionError::SignatureFailure);
+        }
         match tx.version() {
             TransactionVersion::Number(2) if !features.enable_tx_v2 => {
                 Err(TransactionError::UnsupportedVersion)

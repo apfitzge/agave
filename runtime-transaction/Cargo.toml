@@ -43,7 +43,8 @@ solana-svm-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["blake3", "wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true }
-solana-typed-signature = { workspace = true }
+solana-sha256-hasher = { workspace = true }
+solana-typed-signature = { workspace = true, features = ["verify"] }
 wincode = { workspace = true }
 
 [dev-dependencies]
@@ -55,6 +56,7 @@ solana-compute-budget-interface = { workspace = true }
 solana-hash = { workspace = true, features = ["atomic"] }
 solana-instruction = { workspace = true }
 solana-keypair = { workspace = true }
+solana-ml-dsa-keypair = { workspace = true }
 solana-pubkey = { workspace = true, features = ["rand"] }
 solana-runtime-transaction = { path = ".", features = ["agave-unstable-api"] }
 solana-signer = { workspace = true }

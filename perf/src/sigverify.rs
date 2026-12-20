@@ -62,10 +62,24 @@ fn verify_signatures<'a>(
     signers: &[Pubkey],
     message: &[u8],
 ) -> bool {
+    verify_signatures_with_qday_policy(signatures, signers, message, false)
+}
+
+/// Verifies typed signatures with optional Q-Day Ed25519 hard-disable enforcement.
+/// When `disable_ed25519` is true, 100% of Ed25519 signatures are rejected statelessly.
+pub fn verify_signatures_with_qday_policy<'a>(
+    signatures: impl ExactSizeIterator<Item = TypedSignature<'a>>,
+    signers: &[Pubkey],
+    message: &[u8],
+    disable_ed25519: bool,
+) -> bool {
     signatures.len() == signers.len()
-        && signatures
-            .zip(signers)
-            .all(|(signature, signer)| signature.verify(signer, message))
+        && signatures.zip(signers).all(|(signature, signer)| {
+            if disable_ed25519 && signature.as_ed25519().is_some() {
+                return false;
+            }
+            signature.verify(signer, message)
+        })
 }
 
 pub fn count_packets_in_batches(batches: &[PacketBatch]) -> usize {

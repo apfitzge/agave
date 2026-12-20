@@ -87,6 +87,8 @@ pub struct FeatureSnapshot {
     pub increase_tx_v1_account_lock_limit_128: bool,
     pub reject_unregistered_static_syscalls: bool,
     pub enable_tx_v2: bool,
+    pub qday_disable_ed25519: bool,
+    pub qday_registry_recovery: bool,
 }
 
 impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
@@ -201,6 +203,8 @@ impl From<&AHashMap<Pubkey, u64>> for FeatureSnapshot {
                 &reject_unregistered_static_syscalls::ID,
             ),
             enable_tx_v2: is_active(&enable_tx_v2::ID),
+            qday_disable_ed25519: is_active(&qday_disable_ed25519::ID),
+            qday_registry_recovery: is_active(&qday_registry_recovery::ID),
         }
     }
 }
@@ -1700,6 +1704,14 @@ pub mod enable_tx_v2 {
     solana_pubkey::declare_id!("TxV2Dev111111111111111111111111111111111111");
 }
 
+pub mod qday_disable_ed25519 {
+    solana_pubkey::declare_id!("6AkNGopBhamQrwXV51XbJGC7mziBgrYrj3yvBc4TepdC");
+}
+
+pub mod qday_registry_recovery {
+    solana_pubkey::declare_id!("68iggGEyKAi8Jsa6LupsLtqRyHWigevESYTKKdo18co1");
+}
+
 pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::new(|| {
     [
         (secp256k1_program_enabled::id(), "secp256k1 program"),
@@ -2858,6 +2870,14 @@ pub static FEATURE_NAMES: LazyLock<AHashMap<Pubkey, &'static str>> = LazyLock::n
             enable_tx_v2::id(),
             "Enable V2 transactions with typed signatures",
         ),
+        (
+            qday_disable_ed25519::id(),
+            "Q-Day Cutover: Hard-disable all Ed25519 transaction signatures",
+        ),
+        (
+            qday_registry_recovery::id(),
+            "Q-Day Cutover: Enable two-stage stateless/stateful PQ key registry recovery",
+        ),
         /*************** ADD NEW FEATURES HERE ***************/
         /***** ADD NEW FEATURE BOOL TO `FeatureSnapshot` *****/
     ]
@@ -2898,6 +2918,22 @@ pub static FULL_INFLATION_FEATURE_PAIRS: LazyLock<AHashSet<FullInflationFeatureP
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_qday_feature_gates() {
+        let mut features = FeatureSet::default();
+        assert!(!features.snapshot().qday_disable_ed25519);
+        assert!(!features.snapshot().qday_registry_recovery);
+
+        features.activate(&qday_disable_ed25519::ID, 1000);
+        features.activate(&qday_registry_recovery::ID, 1000);
+        assert!(features.snapshot().qday_disable_ed25519);
+        assert!(features.snapshot().qday_registry_recovery);
+
+        features.deactivate(&qday_disable_ed25519::ID);
+        assert!(!features.snapshot().qday_disable_ed25519);
+        assert!(features.snapshot().qday_registry_recovery);
+    }
 
     #[test]
     fn test_enable_tx_v2() {
