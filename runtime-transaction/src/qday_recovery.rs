@@ -1,7 +1,15 @@
 //! Two-Stage DoS-Safe Q-Day Recovery Engine for Agave v5.0.
 //!
 //! Solves the stateful AccountsDB SigVerify DoS vector identified in
-//! `solana-program/pq-key-registry` v1 (`docs/PROTOCOL.md:684-713`):
+//! `solana-program/pq-key-registry` v1 (`docs/PROTOCOL.md:684-713`).
+//! Reproducible compiled Rust Q-Day simulator: https://github.com/0xNyk/solana-qday-simulator
+//!
+//! Scope clarifications aligned with `solana-program/pq-key-registry#70` and `#67`:
+//! - Program Derived Addresses (PDAs) are off-curve and quantum-safe from day 1. PDAs
+//!   themselves never register PQ keys; only the on-curve Ed25519 authorities controlling
+//!   them register PQ keys and recover authority via Stage 1 + Stage 2 below.
+//! - Pre-Q-Day registry mutations use signature-authenticated updates
+//!   (`pq-key-registry#67`) rather than commit-reveal.
 //!
 //! - **Stage 1 (Stateless, Parallel, Pre-AccountsDB):**
 //!   1. Enforces exact Merkle proof depth `TREE_HEIGHT = 5` in O(1).
