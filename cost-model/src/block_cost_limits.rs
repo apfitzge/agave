@@ -20,8 +20,10 @@ pub const WRITE_LOCK_UNITS: u64 = COMPUTE_UNIT_TO_US_RATIO * 10;
 pub const INSTRUCTION_DATA_BYTES_COST: u64 = 140 /*bytes per us*/ / COMPUTE_UNIT_TO_US_RATIO;
 /// Compute units charged per signature witness wire byte exceeding the 65-byte Ed25519 baseline
 /// when `enable_pq_witness_byte_pricing` is active.
-/// Calibrated at 4 CU/byte so ML-DSA-44 transactions cannot saturate DEFAULT_MAX_DATA_SHREDS_PER_SLOT
-/// (32,768 data shreds = 31.56 MB/slot) before hitting either the 60M or 100M CU block limit.
+/// Calibrated at 4 CU/byte (SIMD-0781 anti-starvation floor; benchmarks at
+/// https://github.com/0xNyk/solana-pq-benchmarks) so ML-DSA-44 transactions cannot saturate
+/// DEFAULT_MAX_DATA_SHREDS_PER_SLOT (32,768 data shreds = 31.56 MB/slot) before hitting
+/// either the 60M or 100M CU block limit.
 pub const SIGNATURE_WITNESS_BYTE_COST: u64 = 4;
 
 /// Number of compute units that a block is allowed. A block's compute units are
