@@ -36,6 +36,8 @@ pub const DEFAULT_TEST_QUEUE_CAPACITY_ITEMS: usize = 1000;
 pub const DEFAULT_QUEUE_CAPACITY_BYTES: usize = 256 * 1024 * 1024;
 pub const DEFAULT_TEST_QUEUE_CAPACITY_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_WORKER_THREADS: usize = 1;
+const MAX_WS_MESSAGE_SIZE: usize = 16_384;
+const MAX_WS_FRAME_SIZE: usize = 16_384;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PubSubConfig {
@@ -348,8 +350,8 @@ async fn handle_connection(
     };
     server.send_response(&accept).await?;
     let mut builder = server.into_builder();
-    builder.set_max_message_size(4_096);
-    builder.set_max_frame_size(4_096);
+    builder.set_max_message_size(MAX_WS_MESSAGE_SIZE);
+    builder.set_max_frame_size(MAX_WS_FRAME_SIZE);
     let (mut sender, mut receiver) = builder.finish();
 
     let mut broadcast_receiver = subscription_control.broadcast_receiver();
@@ -597,5 +599,79 @@ mod tests {
         // Safely shutdown the threads.
         trigger.cancel();
         block_subscribe_client.shutdown().unwrap();
+    }
+
+    #[test]
+    fn test_pubsub_signature_subscribe_oversized_mldsa_sig_keeps_connection_open() {
+        let port = solana_net_utils::sockets::unique_port_range_for_tests(1).start;
+        let pubsub_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        let bank = Bank::new_for_tests(&create_genesis_config(10_000).genesis_config);
+        let bank_forks = BankForks::new_rw_arc(bank);
+        let subscriptions = Arc::new(RpcSubscriptions::new_for_tests(
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU64::default()),
+            bank_forks.clone(),
+            Arc::new(RwLock::new(BlockCommitmentCache::new_for_tests())),
+            OptimisticallyConfirmedBank::locked_from_bank_forks_root(&bank_forks),
+        ));
+        let (trigger, _pubsub_service) = PubSubService::new(
+            PubSubConfig::default_for_tests(),
+            &subscriptions,
+            pubsub_addr,
+        );
+
+        let connect_deadline = Instant::now() + Duration::from_secs(30);
+        while TcpStream::connect((pubsub_addr.ip(), pubsub_addr.port())).is_err() {
+            assert!(
+                Instant::now() <= connect_deadline,
+                "Timed out waiting for pubsub service to start",
+            );
+            sleep(Duration::from_millis(100));
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let stream = tokio::net::TcpStream::connect(pubsub_addr).await.unwrap();
+            let mut client = soketto::handshake::Client::new(stream.compat(), "localhost", "/");
+            let (mut sender, mut receiver) = match client.handshake().await.unwrap() {
+                soketto::handshake::ServerResponse::Accepted { .. } => client.into_builder().finish(),
+                other => panic!("unexpected websocket handshake response: {other:?}"),
+            };
+
+            // 5,099-char base58 string matches the length of a raw 3,734-byte ML-DSA-44 signature.
+            // Previously this >4,096 B frame exceeded soketto's limit and dropped the socket (1006).
+            let raw_mldsa_sig = "1".repeat(5_099);
+            let bad_req = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"signatureSubscribe","params":["{raw_mldsa_sig}"]}}"#
+            );
+            assert!(bad_req.len() > 4_096);
+            sender.send_text(&bad_req).await.unwrap();
+            sender.flush().await.unwrap();
+
+            let mut buf = Vec::new();
+            receiver.receive_data(&mut buf).await.unwrap();
+            let err_resp: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(err_resp["id"], 1);
+            assert_eq!(err_resp["error"]["code"], -32602);
+
+            // Connection must stay open for subsequent valid v2 hex transaction ID subscriptions.
+            let valid_v2_txid = "ab".repeat(32);
+            let good_req = format!(
+                r#"{{"jsonrpc":"2.0","id":2,"method":"signatureSubscribe","params":["{valid_v2_txid}"]}}"#
+            );
+            sender.send_text(&good_req).await.unwrap();
+            sender.flush().await.unwrap();
+
+            buf.clear();
+            receiver.receive_data(&mut buf).await.unwrap();
+            let ok_resp: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+            assert_eq!(ok_resp["id"], 2);
+            assert!(ok_resp["result"].is_u64(), "expected subscription id, got {ok_resp}");
+        });
+
+        trigger.cancel();
     }
 }
