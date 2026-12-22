@@ -190,15 +190,15 @@ impl<'a> CanonicalKeySet<'a> {
             return Err(QDayRecoveryError::NonCanonicalKeySet);
         }
         let mut prev_id: Option<u16> = None;
-        for (index, chunk) in rest.chunks_exact(2).enumerate() {
+        for (index, chunk) in rest.as_chunks::<2>().0.iter().enumerate() {
             let id = u16::from_le_bytes([chunk[0], chunk[1]]);
             if RecoverySchemeId::from_u16(id).is_none() {
                 return Err(QDayRecoveryError::NonCanonicalKeySet);
             }
-            if let Some(prev) = prev_id {
-                if id <= prev {
-                    return Err(QDayRecoveryError::NonCanonicalKeySet);
-                }
+            if let Some(prev) = prev_id
+                && id <= prev
+            {
+                return Err(QDayRecoveryError::NonCanonicalKeySet);
             }
             prev_id = Some(id);
             if index == 0 && id != RecoverySchemeId::MlDsa44.to_u16() {
@@ -213,7 +213,7 @@ impl<'a> CanonicalKeySet<'a> {
     }
 
     pub fn leaf_index(&self, target: RecoverySchemeId) -> Option<usize> {
-        for (index, chunk) in self.0[1..].chunks_exact(2).enumerate() {
+        for (index, chunk) in self.0[1..].as_chunks::<2>().0.iter().enumerate() {
             let id = u16::from_le_bytes([chunk[0], chunk[1]]);
             if id == target.to_u16() {
                 return Some(index);
@@ -259,7 +259,7 @@ pub fn build_merkle_tree(leaves: &[(RecoverySchemeId, &[u8])]) -> (Hash, Vec<Has
     let leaf_hashes = level.clone();
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len() / 2);
-        for pair in level.chunks_exact(2) {
+        for pair in level.as_chunks::<2>().0 {
             next.push(node_hash(&pair[0], &pair[1]));
         }
         level = next;
@@ -275,7 +275,7 @@ pub fn merkle_proof_for_leaf(leaf_hashes: &[Hash], mut idx: usize) -> [[u8; 32];
         let sibling_idx = idx ^ 1;
         *sibling_slot = level[sibling_idx].to_bytes();
         let mut next = Vec::with_capacity(level.len() / 2);
-        for pair in level.chunks_exact(2) {
+        for pair in level.as_chunks::<2>().0 {
             next.push(node_hash(&pair[0], &pair[1]));
         }
         level = next;

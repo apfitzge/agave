@@ -38,12 +38,12 @@ solana-message = { workspace = true, features = ["blake3", "wincode"] }
 solana-program-entrypoint = { workspace = true }
 solana-pubkey = { workspace = true }
 solana-sdk-ids = { workspace = true }
+solana-sha256-hasher = { workspace = true }
 solana-signature = { workspace = true }
 solana-svm-transaction = { workspace = true }
 solana-transaction = { workspace = true, features = ["blake3", "wincode"] }
 solana-transaction-context = { workspace = true }
 solana-transaction-error = { workspace = true }
-solana-sha256-hasher = { workspace = true }
 solana-typed-signature = { workspace = true, features = ["verify"] }
 wincode = { workspace = true }
 
