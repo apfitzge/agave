@@ -167,6 +167,7 @@ pub enum QDayRecoveryError {
     RegistryInvalidAccountData,
     RegistryWalletMismatch,
     RegistryRootMismatch,
+    RegistryUpdatedAfterSnapshot,
 }
 
 #[inline]
@@ -549,6 +550,8 @@ pub struct SnapshotAccount {
 
 /// Trait abstracting snapshot-frozen lookups for the Stage 2 model.
 pub trait SnapshotRegistryLookup {
+    fn snapshot_slot(&self) -> u64;
+
     fn get_frozen_account(&self, address: &Pubkey) -> Option<&SnapshotAccount>;
 }
 
@@ -633,6 +636,10 @@ impl FrozenRegistrySnapshot {
 }
 
 impl SnapshotRegistryLookup for FrozenRegistrySnapshot {
+    fn snapshot_slot(&self) -> u64 {
+        self.snapshot_slot
+    }
+
     fn get_frozen_account(&self, address: &Pubkey) -> Option<&SnapshotAccount> {
         self.lookup_count.fetch_add(1, Ordering::Relaxed);
         self.accounts.get(address)
@@ -650,8 +657,8 @@ pub struct RecoveryPrivilegeGrant {
 
 /// **Stage 2 (snapshot model):**
 /// Runs only after Stage 1 succeeds. It checks a supplied frozen snapshot's PDA,
-/// owner, version, wallet, and `reg.root == expected_root`; it does not access
-/// a Bank or AccountsDB.
+/// owner, version, wallet, root and current-layout `updated_slot`; it does not
+/// access a Bank or AccountsDB.
 pub fn stage2_verify_against_snapshot(
     verified: &Stage1VerifiedRecovery,
     snapshot: &impl SnapshotRegistryLookup,
@@ -680,6 +687,12 @@ pub fn stage2_verify_against_snapshot(
     }
     if &data[34..66] != verified.expected_root.as_ref() {
         return Err(QDayRecoveryError::RegistryRootMismatch);
+    }
+    if data.len() == ACCOUNT_LEN_V1 {
+        let updated_slot = u64::from_le_bytes(data[66..74].try_into().expect("74-byte layout"));
+        if updated_slot > snapshot.snapshot_slot() {
+            return Err(QDayRecoveryError::RegistryUpdatedAfterSnapshot);
+        }
     }
     Ok(RecoveryPrivilegeGrant {
         wallet: verified.wallet,
@@ -982,7 +995,7 @@ mod tests {
         };
 
         // 1. Historical 114-byte v1 snapshot layout remains readable.
-        let mut snap_legacy = FrozenRegistrySnapshot::new(1_000_000);
+        let mut snap_legacy = FrozenRegistrySnapshot::new(0);
         let pda = snap_legacy.insert_legacy_registry_v1(&registry_program_id, &wallet, root);
         let grant_legacy = verify_qday_recovery_two_stage(
             &witness,
@@ -997,24 +1010,48 @@ mod tests {
         assert_eq!(grant_legacy.registry_pda, pda);
         assert_eq!(grant_legacy.account_version, ACCOUNT_VERSION_V1);
 
-        // 2. Current registry 74-byte layout (account_version = 1) succeeds.
-        let mut snap_current = FrozenRegistrySnapshot::new(1_000_000);
-        snap_current.insert_registry_v1(&registry_program_id, &wallet, root, 950_000);
-        let data = &snap_current.accounts[&pda].data;
-        assert_eq!(data.len(), 74);
-        assert_eq!(&data[66..], &950_000u64.to_le_bytes());
-        let grant_current = verify_qday_recovery_two_stage(
-            &witness,
-            message,
-            &fork_id,
-            TX_V2_SIMD0742_MAX_SIZE,
-            &features,
-            &snap_current,
-            &registry_program_id,
-        )
-        .unwrap();
-        assert_eq!(grant_current.registry_pda, pda);
-        assert_eq!(grant_current.account_version, ACCOUNT_VERSION_V1);
+        // 2. Current 74-byte accounts at or before the snapshot are visible.
+        for updated_slot in [999_999, 1_000_000] {
+            let mut snap_current = FrozenRegistrySnapshot::new(1_000_000);
+            assert_eq!(
+                snap_current.insert_registry_v1(&registry_program_id, &wallet, root, updated_slot),
+                pda
+            );
+            let data = &snap_current.accounts[&pda].data;
+            assert_eq!(data.len(), ACCOUNT_LEN_V1);
+            assert_eq!(&data[66..], &updated_slot.to_le_bytes());
+            let grant_current = verify_qday_recovery_two_stage(
+                &witness,
+                message,
+                &fork_id,
+                TX_V2_SIMD0742_MAX_SIZE,
+                &features,
+                &snap_current,
+                &registry_program_id,
+            )
+            .unwrap();
+            assert_eq!(grant_current.registry_pda, pda);
+            assert_eq!(grant_current.account_version, ACCOUNT_VERSION_V1);
+        }
+
+        // 3. A state written after the frozen slot must not be used, even at u64::MAX.
+        for updated_slot in [1_000_001, u64::MAX] {
+            let mut snap_after = FrozenRegistrySnapshot::new(1_000_000);
+            snap_after.insert_registry_v1(&registry_program_id, &wallet, root, updated_slot);
+            assert_eq!(
+                verify_qday_recovery_two_stage(
+                    &witness,
+                    message,
+                    &fork_id,
+                    TX_V2_SIMD0742_MAX_SIZE,
+                    &features,
+                    &snap_after,
+                    &registry_program_id,
+                ),
+                Err(QDayRecoveryError::RegistryUpdatedAfterSnapshot),
+                "expected current account at slot {updated_slot} to be absent"
+            );
+        }
 
         // Reject malformed lengths, including the superseded 82-byte draft.
         let (_, bump) =
@@ -1050,7 +1087,7 @@ mod tests {
             );
         }
 
-        // 4. Unsupported account_version (e.g. 0 or 2) is rejected on both 74 B and 114 B.
+        // 5. Unsupported account_version (e.g. 0 or 2) is rejected on both 74 B and 114 B.
         for (len, bad_ver) in [
             (ACCOUNT_LEN_V1, 2u8),
             (LEGACY_ACCOUNT_LEN_V1, 0u8),
@@ -1083,7 +1120,7 @@ mod tests {
             );
         }
 
-        // 5. The snapshot must carry the bump of the derived registry PDA.
+        // 6. The snapshot must carry the bump of the derived registry PDA.
         // This rejects a byte layout that merely resembles a registry account.
         let mut snap_bad_bump = FrozenRegistrySnapshot::new(1_000_000);
         let mut data = vec![0u8; ACCOUNT_LEN_V1];
